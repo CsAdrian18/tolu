@@ -1,0 +1,259 @@
+"""Unit tests for Tolu's Fast Intent Router and every built-in local skill."""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from tolu.config import ToluConfig
+from tolu.router import FastIntentRouter, RouterResult
+from tolu.storage import ToluStorage
+
+
+@pytest.fixture()
+def router_setup(tmp_path: Path):
+    cfg = ToluConfig(base_dir=tmp_path)
+    cfg.router.db_path = "data/test_tolu.db"
+    cfg.router.music_dir = "music"
+    cfg.router.weather.city = "Austin"
+    cfg.router.weather.latitude = 30.2672
+    cfg.router.weather.longitude = -97.7431
+    cfg.router.weather.temperature_unit = "fahrenheit"
+
+    fixed_now = dt.datetime(2026, 11, 21, 14, 30, 0)
+    storage = ToluStorage(tmp_path / "data" / "test_tolu.db", clock=lambda: fixed_now.timestamp())
+    mock_http = MagicMock()
+
+    router = FastIntentRouter(
+        config=cfg,
+        storage=storage,
+        http_client=mock_http,
+        now_fn=lambda: fixed_now,
+    )
+    return router, storage, mock_http, tmp_path
+
+
+def test_strip_wake_prefix_and_mishears(router_setup) -> None:
+    router, _, _, _ = router_setup
+    assert router.strip_wake_prefix("Hey Tolu, what time is it?") == "what time is it?"
+    assert router.strip_wake_prefix("Hi Tulu set a timer for 5 minutes") == "set a timer for 5 minutes"
+    assert router.strip_wake_prefix("Cholu, add milk to my list") == "add milk to my list"
+    assert router.strip_wake_prefix("Toolu what is 5 plus 5") == "what is 5 plus 5"
+    assert router.strip_wake_prefix("Okay Tolo, stop") == "stop"
+
+
+def test_timers_and_alarms_skill(router_setup) -> None:
+    router, storage, _, _ = router_setup
+
+    res = router.route("Hey Tolu, set a timer for 10 minutes")
+    assert res.handled is True
+    assert res.skill == "timer"
+    assert "10 minutes" in res.reply
+    assert len(storage.list_active_timers()) == 1
+
+    res_status = router.route("how much time is left on my timer?")
+    assert res_status.handled is True
+    assert "10 minutes left" in res_status.reply
+
+    res_alarm = router.route("set an alarm for 7:30 am")
+    assert res_alarm.handled is True
+    assert res_alarm.skill == "alarm"
+    assert "7:30 AM" in res_alarm.reply
+    assert len(storage.list_active_timers()) == 2
+
+    res_cancel = router.route("cancel the timer")
+    assert res_cancel.handled is True
+    assert "Canceled 2 timers" in res_cancel.reply
+    assert len(storage.list_active_timers()) == 0
+
+
+def test_reminders_sqlite_skill(router_setup) -> None:
+    router, storage, _, _ = router_setup
+
+    r1 = router.route("remind me at 6 to call mom")
+    assert r1.handled is True
+    assert r1.skill == "reminder"
+    assert "6:00 PM" in r1.reply
+    assert "call mom" in r1.reply
+
+    r2 = router.route("remind me in 20 minutes to stretch")
+    assert r2.handled is True
+    assert "20 minutes" in r2.reply
+    assert "stretch" in r2.reply
+
+    rems = storage.list_reminders()
+    assert len(rems) == 2
+
+    r_list = router.route("what are my reminders?")
+    assert r_list.handled is True
+    assert "call mom" in r_list.reply
+    assert "stretch" in r_list.reply
+
+    r_clear = router.route("clear my reminders")
+    assert r_clear.handled is True
+    assert len(storage.list_reminders()) == 0
+
+
+def test_time_and_date_skill(router_setup) -> None:
+    router, _, _, _ = router_setup
+
+    t_res = router.route("what time is it?")
+    assert t_res.handled is True
+    assert t_res.skill == "time"
+    assert "2:30 PM" in t_res.reply
+
+    d_res = router.route("what's today's date?")
+    assert d_res.handled is True
+    assert d_res.skill == "date"
+    assert "Saturday, November 21, 2026" in d_res.reply
+
+
+def test_weather_open_meteo_skill(router_setup) -> None:
+    router, _, mock_http, _ = router_setup
+
+    fake_resp = MagicMock()
+    fake_resp.raise_for_status.return_value = None
+    fake_resp.json.return_value = {
+        "current": {
+            "temperature_2m": 74.2,
+            "weather_code": 1,
+            "wind_speed_10m": 8.5,
+        }
+    }
+    mock_http.get.return_value = fake_resp
+
+    res = router.route("what's the weather outside?")
+    assert res.handled is True
+    assert res.skill == "weather"
+    assert "Austin" in res.reply
+    assert "74 degrees Fahrenheit" in res.reply
+    assert "mostly clear skies" in res.reply
+
+
+def test_volume_and_stop_skill(router_setup) -> None:
+    router, _, _, _ = router_setup
+
+    r_up = router.route("volume up")
+    assert r_up.handled is True
+    assert r_up.skill == "volume"
+    assert "100 percent" in r_up.reply
+
+    r_down = router.route("volume down")
+    assert r_down.handled is True
+    assert "85 percent" in r_down.reply
+
+    r_set = router.route("set volume to 40 percent")
+    assert r_set.handled is True
+    assert "40 percent" in r_set.reply
+
+    r_stop = router.route("stop")
+    assert r_stop.handled is True
+    assert r_stop.action == "stop"
+
+
+def test_notes_and_todo_list_sqlite_skill(router_setup) -> None:
+    router, storage, _, _ = router_setup
+
+    r_add1 = router.route("add eggs to my list")
+    assert r_add1.handled is True
+    assert r_add1.skill == "todo"
+    assert "Added eggs" in r_add1.reply
+
+    r_add2 = router.route("put almond milk on my to-do list")
+    assert r_add2.handled is True
+    assert "Added almond milk" in r_add2.reply
+
+    r_read = router.route("what's on my list?")
+    assert r_read.handled is True
+    assert "eggs, and almond milk" in r_read.reply
+
+    r_rem = router.route("remove eggs from my list")
+    assert r_rem.handled is True
+    assert "Removed eggs" in r_rem.reply
+    assert len(storage.list_todos()) == 1
+
+    r_clear = router.route("clear my list")
+    assert r_clear.handled is True
+    assert len(storage.list_todos()) == 0
+
+
+def test_music_skill(router_setup) -> None:
+    router, _, _, tmp_path = router_setup
+
+    # Empty folder message first
+    r_empty = router.route("play some music")
+    assert r_empty.handled is True
+    assert r_empty.skill == "music"
+    assert "empty" in r_empty.reply
+
+    # Add a local track
+    music_dir = tmp_path / "music"
+    music_dir.mkdir(parents=True, exist_ok=True)
+    track = music_dir / "lofi_chill_beats.wav"
+    track.write_bytes(b"RIFF_FAKE")
+
+    r_play = router.route("play music")
+    assert r_play.handled is True
+    assert "Playing lofi chill beats" in r_play.reply
+
+    r_stop = router.route("stop music")
+    assert r_stop.handled is True
+    assert r_stop.action == "stop"
+
+
+def test_math_and_unit_conversions_skill(router_setup) -> None:
+    router, _, _, _ = router_setup
+
+    r_mul = router.route("what is 25 times 14?")
+    assert r_mul.handled is True
+    assert r_mul.skill == "math"
+    assert "350" in r_mul.reply
+
+    r_pct = router.route("what is 15 percent of 240?")
+    assert r_pct.handled is True
+    assert "36" in r_pct.reply
+
+    r_sqrt = router.route("square root of 81")
+    assert r_sqrt.handled is True
+    assert "9" in r_sqrt.reply
+
+    r_conv1 = router.route("convert 10 miles to km")
+    assert r_conv1.handled is True
+    assert r_conv1.skill == "unit_conversion"
+    assert "16.09 kilometers" in r_conv1.reply
+
+    r_conv2 = router.route("72 fahrenheit in celsius")
+    assert r_conv2.handled is True
+    assert "22.22 degrees Celsius" in r_conv2.reply
+
+    r_conv3 = router.route("how many grams in 5 ounces")
+    assert r_conv3.handled is True
+    assert "141.75 grams" in r_conv3.reply
+
+
+def test_help_and_custom_skill_registration(router_setup) -> None:
+    router, _, _, _ = router_setup
+
+    r_help = router.route("what can you do?")
+    assert r_help.handled is True
+    assert r_help.skill == "help"
+    assert "timers" in r_help.reply
+
+    # Register a custom skill
+    router.register_skill(
+        "coin_flip",
+        r"\bflip\s+a\s+coin\b",
+        lambda text, m: RouterResult(handled=True, skill="coin_flip", reply="It landed on heads!"),
+    )
+    r_custom = router.route("Hey Tolu, flip a coin")
+    assert r_custom.handled is True
+    assert r_custom.skill == "coin_flip"
+    assert r_custom.reply == "It landed on heads!"
+
+    # Unmatched conversational query returns handled=False so Ollama handles it
+    r_unmatched = router.route("Tell me a bedtime story about a friendly robot")
+    assert r_unmatched.handled is False

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Tolu — Local AI Companion</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-state="idle">
+  <!-- Ambient background glow layers -->
+  <div class="ambient-bg">
+    <div class="aura-blob aura-primary"></div>
+    <div class="aura-blob aura-secondary"></div>
+  </div>
+
+  <!-- Top minimal HUD bar -->
+  <header class="hud-bar">
+    <div class="brand-pill">
+      <span class="status-dot" id="ws-dot"></span>
+      <span class="assistant-name" id="assistant-name">Tolu</span>
+      <span class="state-badge" id="state-badge">IDLE</span>
+    </div>
+    <div class="wake-pill" id="wake-pill">
+      Say <strong id="wake-phrase">"hey Tolu"</strong> or press <strong>SPACE</strong>
+    </div>
+  </header>
+
+  <!-- Active Timers & Upcoming Reminders Overlay -->
+  <section class="widgets-rail" id="widgets-rail">
+    <div class="widget-card hidden" id="timers-card">
+      <div class="widget-header">ACTIVE TIMERS</div>
+      <ul class="widget-list" id="timers-list"></ul>
+    </div>
+    <div class="widget-card hidden" id="reminders-card">
+      <div class="widget-header">REMINDERS</div>
+      <ul class="widget-list" id="reminders-list"></ul>
+    </div>
+  </section>
+
+  <!-- Center Stage: Animated Character Orb & Face Canvas -->
+  <main class="stage">
+    <div class="orb-wrapper">
+      <canvas id="tolu-canvas" width="900" height="560"></canvas>
+    </div>
+  </main>
+
+  <!-- Subtitles Section: Latest User Transcript & Tolu's Spoken Reply -->
+  <footer class="subtitles-panel">
+    <div class="subtitle-row user-transcript-row empty" id="transcript-row" aria-live="polite">
+      <span class="speaker-tag user-tag">YOU</span>
+      <p class="subtitle-text" id="transcript-text"></p>
+    </div>
+    <div class="subtitle-row tolu-reply-row" id="reply-row" aria-live="polite">
+      <span class="speaker-tag tolu-tag" id="reply-speaker-tag">TOLU</span>
+      <p class="subtitle-text" id="reply-text">Ready when you are.</p>
+    </div>
+  </footer>
+
+  <!-- Hidden Dev/Demo Drawer (Toggle with 'D' key) -->
+  <aside class="dev-toolbar hidden" id="dev-toolbar">
+    <button data-demo-state="idle">Idle</button>
+    <button data-demo-state="listening">Listening</button>
+    <button data-demo-state="thinking">Thinking</button>
+    <button data-demo-state="speaking">Speaking</button>
+    <button id="btn-trigger-wake">Push-to-Talk (Space)</button>
+  </aside>
+
+  <script src="app.js"></script>
+</body>
+</html>

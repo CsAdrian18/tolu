@@ -1,0 +1,113 @@
+# ==============================================================================
+# Tolu — Fast Local-First AI Voice Assistant Configuration (Windows & Pi 5)
+# Core features run 100% locally with zero paid APIs or rate limits.
+# ==============================================================================
+
+assistant:
+  name: "Tolu"
+  system_prompt_file: "prompts/tolu_system_prompt.txt"
+  memory_turns: 6            # Keep context short (~6 turns) for fast inference
+  preload_models: true       # Preload STT, TTS, Wake Word, and warm Ollama at startup
+  fallback_error_reply: "Sorry, I didn't catch that."
+
+wake_word:
+  phrase: "hey Tolu"
+  # Path to your trained custom openWakeWord model (.onnx or .tflite).
+  # Until this file exists, Tolu automatically falls back to placeholder_model.
+  custom_model_path: "models/hey_tolu.onnx"
+  placeholder_model: "hey_jarvis"
+  # Adjustable sensitivity from 0.01 (strictest) to 0.99 (most sensitive).
+  sensitivity: 0.55
+  inference_framework: "onnx"
+  cooldown_sec: 1.2
+  push_to_talk_spacebar: true  # Press SPACEBAR on Windows/terminal or UI to talk immediately
+
+audio:
+  sample_rate: 16000
+  channels: 1
+  frame_ms: 80
+  # Device selection for sounddevice (null = system default, or integer ID / name substring)
+  input_device: null
+  output_device: null
+  volume: 0.85               # Master playback volume (0.0 to 1.0)
+  chime_enabled: true
+  chime_volume: 0.35
+  # Voice Activity Detection (Silero VAD + fast RMS energy threshold)
+  use_silero_vad: true
+  silero_threshold: 0.50
+  vad_speech_rms_threshold: 220.0
+  vad_silence_duration_sec: 0.75   # Stop listening quickly right after you stop talking
+  vad_min_speech_sec: 0.24
+  vad_max_record_sec: 12.0
+
+stt:
+  engine: "faster-whisper"
+  # Fast CPU-friendly int8 models: "tiny.en" (fastest) or "base.en"
+  model_size: "base.en"
+  device: "cpu"
+  compute_type: "int8"
+  language: "en"
+  beam_size: 2
+  # Accepted mis-hears normalized automatically to "Tolu"
+  name_aliases:
+    - "Tolu"
+    - "Tulu"
+    - "Cholu"
+    - "Toolu"
+    - "Tolo"
+
+router:
+  enabled: true
+  db_path: "data/tolu.db"    # Local SQLite database for reminders & to-do list
+  music_dir: "music"         # Local music folder for "play music"
+  weather:
+    city: "New York"
+    latitude: 40.7128
+    longitude: -74.0060
+    temperature_unit: "fahrenheit"   # "fahrenheit" or "celsius"
+    timeout_sec: 3.5
+
+llm:
+  provider: "ollama"
+  host: "http://127.0.0.1:11434"
+  # Small, fast local model (e.g. "llama3.2:3b", "qwen2.5:3b", "llama3.2:1b")
+  model: "llama3.2:3b"
+  temperature: 0.65
+  max_tokens: 120
+  timeout_sec: 20.0
+  stream: true               # Stream tokens & synthesize sentence-by-sentence
+  keep_alive: "30m"          # Keep model warm in RAM so there is zero cold start
+  cloud_fallback:
+    enabled: false           # OFF by default. Enable only if you want optional cloud fallback
+    endpoint: "https://api.openai.com/v1/chat/completions"
+    model: "gpt-4o-mini"
+    api_key_env: "TOLU_CLOUD_API_KEY"
+    timeout_sec: 4.0
+
+tts:
+  engine: "piper"
+  # Warm, natural female voice for Piper TTS
+  voice: "en_US-amy-medium"
+  model_path: "models/piper/en_US-amy-medium.onnx"
+  config_path: "models/piper/en_US-amy-medium.onnx.json"
+  piper_binary: "piper"
+  speaker_id: 0
+  length_scale: 0.94         # Crisp, lively cadence
+  noise_scale: 0.667
+  noise_w: 0.8
+  stream_sentences: true     # Start speaking the first sentence while the rest generates
+
+ui:
+  http_host: "127.0.0.1"
+  http_port: 8080
+  ws_host: "127.0.0.1"
+  ws_port: 8765
+  kiosk_mode: true
+  colors:
+    background: "#0B0C14"
+    idle: "#FF6B6B"          # Warm coral breathing glow
+    listening: "#00F5D4"     # Lively electric teal pulse
+    thinking: "#9B5DE5"      # Swirling amethyst violet
+    speaking: "#FF8E53"      # Warm radiant coral-amber
+    accent: "#4CC9F0"        # Crisp sky highlight
+    text: "#F8F9FA"
