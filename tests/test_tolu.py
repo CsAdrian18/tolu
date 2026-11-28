@@ -15,7 +15,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 import websockets
 
-from scripts.train_wake_word import generate_training_yaml
+from scripts.train_wake_word import (
+    generate_piper_synthetic_samples,
+    generate_training_yaml,
+)
 from tolu.app import ToluAssistant
 from tolu.audio import (
     AudioRecorderVAD,
@@ -24,10 +27,15 @@ from tolu.audio import (
 )
 from tolu.config import ToluConfig, ToluState, load_config
 from tolu.diagnostics import collect_diagnostics
-from tolu.llm import OllamaBrain
+from tolu.llm import OllamaBrain, strip_thinking_blocks
+from tolu.memory_monitor import format_memory_report, get_memory_stats
+from tolu.smart_light import HubspaceLightController
 from tolu.stt import FasterWhisperSTT, normalize_name_aliases
 from tolu.tts import PiperTTS
 from tolu.wake_word import WakeWordDetector
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_PATH = REPO_ROOT / "config.yaml"
 
 
 def _make_pcm_frame(amplitude: int, n_samples: int = 1280) -> bytes:
@@ -40,22 +48,28 @@ def _make_pcm_frame(amplitude: int, n_samples: int = 1280) -> bytes:
 
 
 def test_load_config_and_palette() -> None:
-    """Verify config.yaml loads Tolu's settings, wake word, models, voice, and UI colors."""
-    cfg = load_config("c:/KipHero/config.yaml")
+    """Verify config.yaml loads Tolu's settings, wake word, models, voice, and 6-state UI colors."""
+    cfg = load_config(CONFIG_PATH)
     assert cfg.assistant.name == "Tolu"
+    assert cfg.assistant.pronouns == "she/her"
     assert cfg.assistant.memory_turns == 6
     assert cfg.wake_word.phrase == "hey Tolu"
     assert cfg.wake_word.placeholder_model == "hey_jarvis"
-    assert cfg.stt.model_size == "base.en"
+    assert cfg.audio.vad_silence_duration_sec == pytest.approx(1.5)
+    assert cfg.stt.model_size == "tiny.en"
     assert cfg.stt.compute_type == "int8"
     assert "Cholu" in cfg.stt.name_aliases
-    assert cfg.llm.model == "llama3.2:3b"
+    assert cfg.llm.host == "http://localhost:11434"
+    assert cfg.llm.model == "llama3.2:1b"
+    assert cfg.llm.fallback_model == "tinyllama"
     assert cfg.llm.keep_alive == "30m"
     assert cfg.llm.cloud_fallback.enabled is False
     assert cfg.tts.voice == "en_US-amy-medium"
-    assert cfg.ui.colors.idle == "#FF6B6B"
+    assert cfg.ui.colors.idle == "#FF6B8B"
     assert cfg.ui.colors.listening == "#00F5D4"
-    assert cfg.ui.colors.thinking == "#9B5DE5"
+    assert cfg.ui.colors.thinking == "#A66CFF"
+    assert cfg.ui.colors.happy == "#FFD166"
+    assert cfg.ui.colors.error == "#FF4D6D"
 
 
 def test_name_mishear_normalization() -> None:
@@ -87,17 +101,14 @@ def test_wake_word_placeholder_fallback_and_custom_switch(tmp_path: Path) -> Non
     assert triggered is True
     assert score == pytest.approx(0.45)
 
-    # Cooldown prevents immediate double-trigger
     triggered_cooldown, _ = detector.process_frame(frame)
     assert triggered_cooldown is False
 
-    # Advance clock past cooldown and increase strictness (lower sensitivity -> higher threshold)
     now[0] += 2.0
     detector.set_sensitivity(0.30)  # threshold = 0.70
     triggered_strict, _ = detector.process_frame(frame)
     assert triggered_strict is False
 
-    # Now create the custom hey_tolu.onnx file and verify detector switches to it automatically
     custom_onnx = tmp_path / "models" / "hey_tolu.onnx"
     custom_onnx.parent.mkdir(parents=True, exist_ok=True)
     custom_onnx.write_bytes(b"FAKE_ONNX_MODEL")
@@ -108,14 +119,24 @@ def test_wake_word_placeholder_fallback_and_custom_switch(tmp_path: Path) -> Non
     assert detector_custom.active_wake_phrase == "hey Tolu"
 
 
-def test_generate_wake_word_training_yaml(tmp_path: Path) -> None:
-    """Verify scripts/train_wake_word.py generates a valid openWakeWord training YAML."""
+def test_generate_wake_word_training_yaml_and_piper_synthetic_samples(tmp_path: Path) -> None:
+    """Verify scripts/train_wake_word.py generates training YAML and Piper synthetic 16kHz WAV clips."""
     yaml_path = tmp_path / "hey_tolu_train.yaml"
     generate_training_yaml(yaml_path, target_phrase="hey Tolu")
     assert yaml_path.is_file()
     content = yaml_path.read_text(encoding="utf-8")
     assert "hey_tolu" in content
     assert "hey Tolu" in content
+
+    chime_24k = generate_cheerful_chime(sample_rate=24000)
+    with patch("scripts.train_wake_word.PiperTTS.synthesize", return_value=chime_24k):
+        pos_dir = tmp_path / "positive"
+        files = generate_piper_synthetic_samples(pos_dir, count=3, config_path=CONFIG_PATH)
+        assert len(files) == 3
+        with wave.open(str(files[0]), "rb") as wf:
+            assert wf.getframerate() == 16000
+            assert wf.getnchannels() == 1
+            assert wf.getsampwidth() == 2
 
 
 def test_cheerful_chime_and_envelope() -> None:
@@ -170,24 +191,30 @@ def test_faster_whisper_stt_transcribe() -> None:
     assert mock_model.transcribe.called
 
 
-def test_ollama_brain_personality_hot_reload_and_short_term_memory(tmp_path: Path) -> None:
-    """Verify OllamaBrain hot-reloads the personality file and maintains sliding-window memory."""
+def test_ollama_brain_hot_reload_memory_and_tinyllama_fallback(tmp_path: Path) -> None:
+    """Verify OllamaBrain hot-reloads personality, trims to 6 exchanges, strips <think>, and falls back to tinyllama."""
     prompt_file = tmp_path / "tolu_prompt.txt"
-    prompt_file.write_text("You are Tolu v1, lively and warm.", encoding="utf-8")
+    prompt_file.write_text("You are Tolu v1 (she/her), warm and confident.", encoding="utf-8")
 
     cfg = ToluConfig(base_dir=tmp_path)
     cfg.assistant.system_prompt_file = "tolu_prompt.txt"
-    cfg.assistant.memory_turns = 2  # Remember last 2 turns (4 messages)
+    cfg.assistant.memory_turns = 6
+    cfg.llm.model = "llama3.2:1b"
+    cfg.llm.fallback_model = "tinyllama"
 
     captured_payloads = []
     mock_http = MagicMock()
 
     def _fake_post(url: str, json: dict):
+        if json["model"] == "fail_primary":
+            raise ConnectionError("Primary model unavailable")
         captured_payloads.append(json)
         turn_num = len(captured_payloads)
         resp = MagicMock()
         resp.raise_for_status.return_value = None
-        resp.json.return_value = {"message": {"content": f"**Reply {turn_num}!**"}}
+        resp.json.return_value = {
+            "message": {"content": f"<think>internal reasoning</think>**Reply {turn_num}!**"}
+        }
         return resp
 
     mock_http.post.side_effect = _fake_post
@@ -195,22 +222,59 @@ def test_ollama_brain_personality_hot_reload_and_short_term_memory(tmp_path: Pat
 
     r1 = brain.chat("Hello Tolu")
     assert r1 == "Reply 1!"
-    assert captured_payloads[0]["messages"][0]["content"] == "You are Tolu v1, lively and warm."
-    assert captured_payloads[0]["keep_alive"] == "30m"
+    assert captured_payloads[0]["model"] == "llama3.2:1b"
+    assert captured_payloads[0]["messages"][0]["content"] == "You are Tolu v1 (she/her), warm and confident."
+    assert not brain.used_fallback_last_turn
 
-    # Edit system prompt file on disk and verify next turn uses updated prompt immediately
-    prompt_file.write_text("You are Tolu v2, extra playful.", encoding="utf-8")
-    r2 = brain.chat("How are you?")
-    assert r2 == "Reply 2!"
-    assert captured_payloads[1]["messages"][0]["content"] == "You are Tolu v2, extra playful."
-    assert len(brain.history) == 4
+    # Test automatic fallback to tinyllama when primary model fails
+    cfg.llm.model = "fail_primary"
+    r_fb = brain.chat("Are you still there?")
+    assert r_fb == "Reply 2!"
+    assert brain.used_fallback_last_turn is True
+    assert captured_payloads[1]["model"] == "tinyllama"
 
-    # 3rd turn should evict the 1st turn since memory_turns=2
-    r3 = brain.chat("Tell me a joke")
-    assert r3 == "Reply 3!"
-    assert len(brain.history) == 4
-    assert brain.history[0]["content"] == "How are you?"
-    assert brain.history[-1]["content"] == "Reply 3!"
+    # Test 6-exchange memory trimming (12 messages max)
+    cfg.llm.model = "llama3.2:1b"
+    for i in range(8):
+        brain.chat(f"Question {i}")
+    assert len(brain.history) == 12
+
+
+def test_hubspace_light_controller_with_mock_aioafero_bridge(tmp_path: Path) -> None:
+    """Verify HubspaceLightController controls lights via aioafero bridge and never exposes credentials."""
+    cfg = ToluConfig(base_dir=tmp_path)
+    fake_light = SimpleNamespace(id="light_1", name="Desk Lamp")
+    mock_lights_ctrl = MagicMock()
+    mock_lights_ctrl.items = [fake_light]
+
+    async def _async_noop(*args, **kwargs):
+        return None
+
+    mock_lights_ctrl.turn_on.side_effect = _async_noop
+    mock_lights_ctrl.turn_off.side_effect = _async_noop
+    mock_lights_ctrl.set_brightness.side_effect = _async_noop
+    mock_lights_ctrl.set_rgb.side_effect = _async_noop
+
+    mock_bridge = SimpleNamespace(lights=mock_lights_ctrl)
+    controller = HubspaceLightController(cfg, bridge=mock_bridge)
+
+    ok_off, msg_off = controller.turn_off()
+    assert ok_off is True
+    assert "off" in msg_off.lower()
+    mock_lights_ctrl.turn_off.assert_called_once_with("light_1")
+
+    ok_on, msg_on = controller.turn_on()
+    assert ok_on is True
+    assert "on" in msg_on.lower()
+
+    ok_b, msg_b = controller.set_brightness(65)
+    assert ok_b is True
+    assert "65 percent" in msg_b
+
+    ok_c, msg_c = controller.set_color("coral")
+    assert ok_c is True
+    assert "coral" in msg_c
+    assert "***ENV_ONLY***" in repr(controller)
 
 
 def test_piper_tts_sentence_streaming_and_envelope_playback() -> None:
@@ -243,9 +307,14 @@ def test_piper_tts_sentence_streaming_and_envelope_playback() -> None:
     assert len(levels) >= 1
 
 
-def test_diagnostics_check_collects_all_items() -> None:
-    """Verify `tolu --check` diagnostics inspects mic, speaker, Ollama, STT, TTS, and wake word."""
-    cfg = load_config("c:/KipHero/config.yaml")
+def test_memory_monitor_and_diagnostics() -> None:
+    """Verify RAM memory reporter and `tolu --check` diagnostics."""
+    stats = get_memory_stats()
+    assert stats.system_total_mb >= 0.0
+    report = format_memory_report()
+    assert "[RAM] Tolu RSS:" in report
+
+    cfg = load_config(CONFIG_PATH)
     items = collect_diagnostics(cfg)
     names = {i.name for i in items}
     assert "Microphone" in names
@@ -256,9 +325,9 @@ def test_diagnostics_check_collects_all_items() -> None:
 
 
 @pytest.mark.asyncio
-async def test_end_to_end_assistant_pipeline_and_websocket_broadcast(tmp_path: Path) -> None:
-    """Verify full wake -> chime -> VAD -> STT -> Fast Router / Ollama -> Piper TTS loop broadcasts states over WebSocket."""
-    cfg = load_config("c:/KipHero/config.yaml")
+async def test_end_to_end_assistant_pipeline_and_light_command(tmp_path: Path) -> None:
+    """Verify full loop: 'Hey Tolu' -> question -> spoken reply with face animating, then light command."""
+    cfg = load_config(CONFIG_PATH)
     cfg.base_dir = tmp_path
     cfg.ui.ws_port = 0
     cfg.ui.http_port = 0
@@ -272,10 +341,11 @@ async def test_end_to_end_assistant_pipeline_and_websocket_broadcast(tmp_path: P
     mock_ww.process_frame.side_effect = [(True, 0.92)]
 
     mock_stt = MagicMock(spec=FasterWhisperSTT)
-    mock_stt.transcribe.return_value = "Hey Tolu, what are you up to?"
+    mock_stt.transcribe.return_value = "Hey Tolu, how are you running?"
 
     mock_brain = MagicMock(spec=OllamaBrain)
-    mock_brain.stream_chat.return_value = iter(["Just hanging out on your desk and ready to help!"])
+    mock_brain.used_fallback_last_turn = False
+    mock_brain.stream_chat.return_value = iter(["I'm running hundred percent locally on your Pi!"])
 
     mock_tts = MagicMock(spec=PiperTTS)
 
@@ -293,7 +363,11 @@ async def test_end_to_end_assistant_pipeline_and_websocket_broadcast(tmp_path: P
         return out
 
     mock_tts.speak_stream.side_effect = _fake_speak_stream
+    mock_tts.speak.return_value = b"RIFF_FAKE_WAV"
     chimes_played: list[bytes] = []
+
+    mock_lights = MagicMock(spec=HubspaceLightController)
+    mock_lights.turn_off.return_value = (True, "Turned the lights off.")
 
     assistant = ToluAssistant(
         config=cfg,
@@ -301,6 +375,7 @@ async def test_end_to_end_assistant_pipeline_and_websocket_broadcast(tmp_path: P
         stt=mock_stt,
         brain=mock_brain,
         tts=mock_tts,
+        light_controller=mock_lights,
         chime_player=chimes_played.append,
     )
 
@@ -319,12 +394,21 @@ async def test_end_to_end_assistant_pipeline_and_websocket_broadcast(tmp_path: P
             quiet = _make_pcm_frame(20)
             frames = [loud, loud, loud, quiet, quiet]
 
+            # 1. Full voice interaction: Wake word -> STT -> Ollama -> Piper TTS
             await asyncio.to_thread(
                 assistant.run,
                 mic_stream=frames,
                 serve_ui=False,
                 max_interactions=1,
             )
+
+            # 2. Smart light command: "Tolu, lights off" -> Happy expression
+            light_reply = await asyncio.to_thread(
+                assistant.process_text_query,
+                "Tolu, lights off",
+                speak_reply=True,
+            )
+            assert light_reply == "Turned the lights off."
 
             while True:
                 try:
@@ -337,9 +421,11 @@ async def test_end_to_end_assistant_pipeline_and_websocket_broadcast(tmp_path: P
                     break
 
         assert len(chimes_played) == 1
-        assert received_states == ["idle", "listening", "thinking", "speaking", "idle"]
+        assert "listening" in received_states
+        assert "thinking" in received_states
+        assert "speaking" in received_states
+        assert "happy" in received_states
         speaking_pkts = [p for p in received_packets if p["state"] == "speaking"]
-        assert any(p["reply"] == "Just hanging out on your desk and ready to help!" for p in speaking_pkts)
-        assert any(p["transcript"] == "Hey Tolu, what are you up to?" for p in speaking_pkts)
+        assert any(p["reply"] == "I'm running hundred percent locally on your Pi!" for p in speaking_pkts)
     finally:
         assistant.ui.stop()

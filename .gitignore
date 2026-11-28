@@ -11,11 +11,20 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+.cache/
+*cache*
+
+# Environment & credentials (NEVER commit secrets or Hubspace login)
+.env
+.env*
+*credentials*
+*secret*
+*token*
+*.pem
+*.key
 
 # Logs & runtime state
 *.log
-.env
-.env.*
 
 # Large AI models (wake word, Piper TTS, faster-whisper cache)
 models/

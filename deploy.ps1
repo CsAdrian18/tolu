@@ -3,14 +3,14 @@
     Deploy Tolu (Local Offline AI Voice Companion) to Raspberry Pi over SSH/SCP from Windows PowerShell.
 
 .EXAMPLE
-    .\deploy.ps1 -RemoteTarget "aw@adrian-pi.local" -RemoteDir "~/KipHero"
+    .\deploy.ps1 -RemoteTarget "aw@adrian-pi.local" -RemoteDir "~/tolu"
 #>
 param(
     [Parameter(Mandatory = $false)]
     [string]$RemoteTarget = "aw@adrian-pi.local",
 
     [Parameter(Mandatory = $false)]
-    [string]$RemoteDir = "~/KipHero",
+    [string]$RemoteDir = "~/tolu",
 
     [Parameter(Mandatory = $false)]
     [int]$SshPort = 22
@@ -34,6 +34,11 @@ if ($LASTEXITCODE -ne 0) { throw "scp failed copying root files." }
 foreach ($dir in @("tolu", "ui", "prompts", "scripts", "systemd", "tests")) {
     & scp @ScpOpts -r $dir "${RemoteTarget}:${RemoteDir}/"
     if ($LASTEXITCODE -ne 0) { throw "scp failed copying $dir/" }
+}
+
+if (Test-Path ".env") {
+    & scp @ScpOpts .env "${RemoteTarget}:${RemoteDir}/.env"
+    & ssh @SshOpts $RemoteTarget "chmod 600 ${RemoteDir}/.env"
 }
 
 Write-Host "==> [3/3] Setting up virtual environment and starting Tolu on ${RemoteTarget} ..."

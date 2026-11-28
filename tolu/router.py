@@ -1,4 +1,4 @@
-"""Fast Intent Router for Tolu: handles common commands instantly (<50ms) with zero LLM call."""
+"""Fast Intent Router for Tolu: handles common commands and Hubspace smart lights instantly (<50ms) with zero LLM call."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ from typing import Any, Callable, Dict, List, Optional, Pattern, Tuple
 import httpx
 
 from tolu.config import ToluConfig
+from tolu.smart_light import COLOR_RGB_MAP, COLOR_TEMP_MAP, HubspaceLightController
 from tolu.storage import ToluStorage
 
-# WMO Weather interpretation codes for Open-Meteo
 _WMO_WEATHER_CODES: Dict[int, str] = {
     0: "clear skies",
     1: "mostly clear skies",
@@ -72,6 +72,7 @@ class RouterResult:
     skill: str = ""
     reply: str = ""
     action: Optional[str] = None
+    mood: Optional[str] = None
     data: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -102,7 +103,6 @@ def _format_duration_human(seconds: float) -> str:
     return " and ".join(parts) if parts else "1 second"
 
 
-# Safe arithmetic AST evaluator
 _SAFE_OPS = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
@@ -137,12 +137,13 @@ def _format_number(val: float) -> str:
 
 
 class FastIntentRouter:
-    """Instant rule/regex intent router for common Alexa-style skills with zero LLM latency."""
+    """Instant rule/regex intent router for common voice commands and Hubspace smart lights."""
 
     def __init__(
         self,
         config: ToluConfig,
         storage: Optional[ToluStorage] = None,
+        light_controller: Optional[HubspaceLightController] = None,
         http_client: Optional[httpx.Client] = None,
         now_fn: Callable[[], dt.datetime] = dt.datetime.now,
         on_volume_change: Optional[Callable[[float], float]] = None,
@@ -151,6 +152,7 @@ class FastIntentRouter:
     ) -> None:
         self.config = config
         self.storage = storage or ToluStorage(config.resolve_path(config.router.db_path))
+        self.lights = light_controller or HubspaceLightController(config)
         self._http = http_client or httpx.Client(timeout=config.router.weather.timeout_sec)
         self._now_fn = now_fn
         self._on_volume_change = on_volume_change
@@ -190,7 +192,7 @@ class FastIntentRouter:
             return RouterResult(handled=False)
 
         # 0. Custom user-registered skills
-        for skill_name, regex, handler in self._custom_skills:
+        for _skill_name, regex, handler in self._custom_skills:
             m = regex.search(text)
             if m:
                 res = handler(text, m)
@@ -202,37 +204,42 @@ class FastIntentRouter:
         if res.handled:
             return res
 
-        # 2. Timers & Alarms
+        # 2. Hubspace Smart Light Control (aioafero)
+        res = self._try_smart_light(text)
+        if res.handled:
+            return res
+
+        # 3. Timers & Alarms
         res = self._try_timers_and_alarms(text)
         if res.handled:
             return res
 
-        # 3. Reminders (SQLite)
+        # 4. Reminders (SQLite)
         res = self._try_reminders(text)
         if res.handled:
             return res
 
-        # 4. Notes / To-Do List (SQLite)
+        # 5. Notes / To-Do List (SQLite)
         res = self._try_todo_list(text)
         if res.handled:
             return res
 
-        # 5. Time & Date
+        # 6. Time & Date
         res = self._try_time_and_date(text)
         if res.handled:
             return res
 
-        # 6. Weather (Open-Meteo, free, no key)
+        # 7. Weather (Open-Meteo, free, no key)
         res = self._try_weather(text)
         if res.handled:
             return res
 
-        # 7. Music Playback
+        # 8. Music Playback
         res = self._try_music(text)
         if res.handled:
             return res
 
-        # 8. Simple Math & Unit Conversions
+        # 9. Simple Math & Unit Conversions
         res = self._try_unit_conversion(text)
         if res.handled:
             return res
@@ -241,7 +248,7 @@ class FastIntentRouter:
         if res.handled:
             return res
 
-        # 9. "What can you do?" Help
+        # 10. "What can you do?" Help
         res = self._try_help(text)
         if res.handled:
             return res
@@ -249,7 +256,112 @@ class FastIntentRouter:
         return RouterResult(handled=False)
 
     # -------------------------------------------------------------------------
-    # Skill 1: Volume & Stop / Pause
+    # Skill: Hubspace Smart Light (on/off, brightness, color)
+    # -------------------------------------------------------------------------
+    def _try_smart_light(self, text: str) -> RouterResult:
+        if not self.config.router.smart_light.enabled:
+            return RouterResult(handled=False)
+
+        low = text.lower().strip(" .!?")
+        if not re.search(r"\b(lights?|lamp|bulb)\b", low):
+            return RouterResult(handled=False)
+
+        # Brightness percentage: "set the lights to 50 percent" / "lights 80%"
+        m_bright = re.search(
+            r"\b(?:set\s+|dim\s+|brighten\s+)?(?:the\s+)?(?:([a-z]+)\s+)?(?:lights?|lamp|bulb)\s+(?:brightness\s+)?(?:to\s+)?(\d{1,3})\s*%?(?:\s*percent)?\b",
+            low,
+        )
+        if m_bright:
+            room = m_bright.group(1)
+            target = None if room in (None, "my", "all", "the", "set", "dim", "brighten") else room
+            pct = max(1, min(100, int(m_bright.group(2))))
+            ok, msg = self.lights.set_brightness(pct, light_name=target)
+            return RouterResult(
+                handled=True,
+                skill="smart_light",
+                reply=msg,
+                mood="happy" if ok else "error",
+                data={"ok": ok, "brightness": pct},
+            )
+
+        if re.search(r"\bdim\s+(?:the\s+|my\s+)?(?:lights?|lamp)\b", low):
+            ok, msg = self.lights.set_brightness(25)
+            return RouterResult(
+                handled=True,
+                skill="smart_light",
+                reply=msg,
+                mood="happy" if ok else "error",
+                data={"ok": ok, "brightness": 25},
+            )
+
+        if re.search(r"\bbrighten\s+(?:the\s+|my\s+)?(?:lights?|lamp)\b", low):
+            ok, msg = self.lights.set_brightness(100)
+            return RouterResult(
+                handled=True,
+                skill="smart_light",
+                reply=msg,
+                mood="happy" if ok else "error",
+                data={"ok": ok, "brightness": 100},
+            )
+
+        # Color / Color temperature: "make the lights blue", "set lights to warm white"
+        all_colors = sorted(
+            list(COLOR_TEMP_MAP.keys()) + list(COLOR_RGB_MAP.keys()),
+            key=len,
+            reverse=True,
+        )
+        color_pattern = "|".join(re.escape(c) for c in all_colors)
+        m_color = re.search(
+            rf"\b(?:set|make|change|turn)?\s*(?:the\s+|my\s+)?(?:lights?|lamp|bulb)\s+(?:color\s+)?(?:to\s+)?({color_pattern})\b",
+            low,
+        )
+        if m_color:
+            chosen_color = m_color.group(1)
+            ok, msg = self.lights.set_color(chosen_color)
+            return RouterResult(
+                handled=True,
+                skill="smart_light",
+                reply=msg,
+                mood="happy" if ok else "error",
+                data={"ok": ok, "color": chosen_color},
+            )
+
+        # On / Off: "lights off", "turn off the lights", "turn the bedroom light on"
+        if re.search(
+            r"\b(?:turn\s+off\s+(?:the\s+|my\s+)?(?:[a-z]+\s+)?(?:lights?|lamp|bulb)|"
+            r"turn\s+(?:the\s+|my\s+)?(?:[a-z]+\s+)?(?:lights?|lamp|bulb)\s+off|"
+            r"(?:[a-z]+\s+)?(?:lights?|lamp|bulb)\s+off|"
+            r"shut\s+off\s+(?:the\s+)?(?:lights?|lamp))\b",
+            low,
+        ):
+            ok, msg = self.lights.turn_off()
+            return RouterResult(
+                handled=True,
+                skill="smart_light",
+                reply=msg,
+                mood="happy" if ok else "error",
+                data={"ok": ok, "power": "off"},
+            )
+
+        if re.search(
+            r"\b(?:turn\s+on\s+(?:the\s+|my\s+)?(?:[a-z]+\s+)?(?:lights?|lamp|bulb)|"
+            r"turn\s+(?:the\s+|my\s+)?(?:[a-z]+\s+)?(?:lights?|lamp|bulb)\s+on|"
+            r"(?:[a-z]+\s+)?(?:lights?|lamp|bulb)\s+on)\b",
+            low,
+        ):
+            ok, msg = self.lights.turn_on()
+            return RouterResult(
+                handled=True,
+                skill="smart_light",
+                reply=msg,
+                mood="happy" if ok else "error",
+                data={"ok": ok, "power": "on"},
+            )
+
+        return RouterResult(handled=False)
+
+    # -------------------------------------------------------------------------
+    # Skill: Volume & Stop / Pause
     # -------------------------------------------------------------------------
     def _try_volume_or_stop(self, text: str) -> RouterResult:
         low = text.lower().strip(" .!?")
@@ -306,12 +418,11 @@ class FastIntentRouter:
         return RouterResult(handled=False)
 
     # -------------------------------------------------------------------------
-    # Skill 2: Timers & Alarms
+    # Skill: Timers & Alarms
     # -------------------------------------------------------------------------
     def _try_timers_and_alarms(self, text: str) -> RouterResult:
         low = text.lower().strip(" .!?")
 
-        # Cancel timer(s)
         if re.search(r"\b(cancel|clear|stop|delete|remove)\b.*\b(timer|timers|alarm|alarms)\b", low):
             count = self.storage.cancel_timers()
             if count == 0:
@@ -324,7 +435,6 @@ class FastIntentRouter:
                 data={"canceled": count},
             )
 
-        # Query timer status
         if re.search(r"\b(how\s+much\s+time|time\s+left|check\s+(?:my\s+)?timer|what\s+timers|active\s+timers)\b", low):
             active = self.storage.list_active_timers()
             if not active:
@@ -340,7 +450,6 @@ class FastIntentRouter:
                 data={"timers": active},
             )
 
-        # Set an alarm for HH(:MM) (am/pm)
         m_alarm = re.search(
             r"\b(?:set\s+(?:an\s+)?alarm|wake\s+me(?:\s+up)?)\s+(?:for|at)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?\b",
             low,
@@ -359,10 +468,10 @@ class FastIntentRouter:
                 handled=True,
                 skill="alarm",
                 reply=f"Alarm set for {display_time}.",
+                mood="happy",
                 data={"timer": timer},
             )
 
-        # Set a timer (supports hours, minutes, seconds)
         if "timer" in low:
             total_sec = self._extract_duration_seconds(low)
             if total_sec and total_sec > 0:
@@ -378,6 +487,7 @@ class FastIntentRouter:
                     handled=True,
                     skill="timer",
                     reply=f"Timer set for {human_dur}.",
+                    mood="happy",
                     data={"timer": timer},
                 )
 
@@ -417,7 +527,6 @@ class FastIntentRouter:
         elif mer == "am" and h == 12:
             h = 0
         elif not mer:
-            # If user says "at 6", pick the next upcoming 6 (AM or PM)
             candidate_am = now.replace(hour=h % 12, minute=minute, second=0, microsecond=0)
             candidate_pm = now.replace(hour=(h % 12) + 12, minute=minute, second=0, microsecond=0)
             if candidate_am > now:
@@ -436,7 +545,7 @@ class FastIntentRouter:
         return target, display
 
     # -------------------------------------------------------------------------
-    # Skill 3: Reminders (SQLite)
+    # Skill: Reminders (SQLite)
     # -------------------------------------------------------------------------
     def _try_reminders(self, text: str) -> RouterResult:
         low = text.lower().strip(" .!?")
@@ -461,7 +570,6 @@ class FastIntentRouter:
                 reply=f"Cleared {count} reminder" + ("s." if count != 1 else "."),
             )
 
-        # Pattern A: "remind me at 6(:30) (am/pm) to call mom"
         m_at = re.search(
             r"\bremind\s+me\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?\s+to\s+(.+)$",
             text,
@@ -481,10 +589,10 @@ class FastIntentRouter:
                 handled=True,
                 skill="reminder",
                 reply=f"Got it, I'll remind you at {display_time} to {task_text}.",
+                mood="happy",
                 data={"reminder": rem},
             )
 
-        # Pattern B: "remind me to call mom at 6(:30) (am/pm)"
         m_to_at = re.search(
             r"\bremind\s+me\s+to\s+(.+?)\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?$",
             text.strip(" .!?"),
@@ -504,10 +612,10 @@ class FastIntentRouter:
                 handled=True,
                 skill="reminder",
                 reply=f"Got it, I'll remind you at {display_time} to {task_text}.",
+                mood="happy",
                 data={"reminder": rem},
             )
 
-        # Pattern C: "remind me in 20 minutes to stretch"
         m_in = re.search(r"\bremind\s+me\s+in\s+(.+?)\s+to\s+(.+)$", text.strip(" .!?"), re.IGNORECASE)
         if m_in:
             dur_sec = self._extract_duration_seconds(m_in.group(1))
@@ -522,19 +630,19 @@ class FastIntentRouter:
                     handled=True,
                     skill="reminder",
                     reply=f"Okay, I'll remind you in {human_dur} to {task_text}.",
+                    mood="happy",
                     data={"reminder": rem},
                 )
 
         return RouterResult(handled=False)
 
     # -------------------------------------------------------------------------
-    # Skill 4: Notes / To-Do List (SQLite)
+    # Skill: Notes / To-Do List (SQLite)
     # -------------------------------------------------------------------------
     def _try_todo_list(self, text: str) -> RouterResult:
         clean = text.strip(" .!?")
         low = clean.lower()
 
-        # Read list
         if re.search(
             r"\b(what(?:'s|\s+is)\s+on\s+my\s+(?:to-?do\s+|shopping\s+|grocery\s+)?list|"
             r"read\s+my\s+(?:to-?do\s+)?(?:list|notes)|"
@@ -562,7 +670,6 @@ class FastIntentRouter:
                 data={"todos": todos},
             )
 
-        # Clear list
         if re.search(r"\b(clear|empty|delete|reset)\s+my\s+(?:to-?do\s+|shopping\s+)?(?:list|notes)\b", low):
             count = self.storage.clear_todos()
             return RouterResult(
@@ -571,7 +678,6 @@ class FastIntentRouter:
                 reply=f"Cleared {count} item" + ("s" if count != 1 else "") + " from your list.",
             )
 
-        # Remove item from list
         m_rem = re.search(
             r"\b(?:remove|delete|cross\s+off|take)\s+(.+?)\s+(?:from|off)\s+my\s+(?:to-?do\s+|shopping\s+)?(?:list|notes)\b",
             clean,
@@ -584,7 +690,6 @@ class FastIntentRouter:
                 return RouterResult(handled=True, skill="todo", reply=f"Removed {item} from your list.")
             return RouterResult(handled=True, skill="todo", reply=f"I couldn't find {item} on your list.")
 
-        # Add item to list
         m_add = re.search(
             r"\b(?:add|put)\s+(.+?)\s+(?:to|on|in)\s+my\s+(?:to-?do\s+|shopping\s+|grocery\s+)?(?:list|notes)\b",
             clean,
@@ -599,13 +704,14 @@ class FastIntentRouter:
                 handled=True,
                 skill="todo",
                 reply=f"Added {item} to your list.",
+                mood="happy",
                 data={"todo": todo},
             )
 
         return RouterResult(handled=False)
 
     # -------------------------------------------------------------------------
-    # Skill 5: Time & Date
+    # Skill: Time & Date
     # -------------------------------------------------------------------------
     def _try_time_and_date(self, text: str) -> RouterResult:
         low = text.lower().strip(" .!?")
@@ -625,7 +731,7 @@ class FastIntentRouter:
         return RouterResult(handled=False)
 
     # -------------------------------------------------------------------------
-    # Skill 6: Weather via Open-Meteo (free, zero API key)
+    # Skill: Weather via Open-Meteo (free, zero API key)
     # -------------------------------------------------------------------------
     def _try_weather(self, text: str) -> RouterResult:
         low = text.lower().strip(" .!?")
@@ -637,7 +743,6 @@ class FastIntentRouter:
         lat = w_cfg.latitude
         lon = w_cfg.longitude
 
-        # Check if user asked for a specific city: "weather in Tokyo"
         m_city = re.search(r"\b(?:weather|temperature|forecast|rain)\s+(?:in|for|at)\s+([a-zA-Z][a-zA-Z\s]{1,30})$", text.strip(" .!?"), re.IGNORECASE)
         if m_city:
             requested_city = m_city.group(1).strip()
@@ -650,6 +755,7 @@ class FastIntentRouter:
                         handled=True,
                         skill="weather",
                         reply=f"Sorry, I couldn't find weather coordinates for {requested_city}.",
+                        mood="error",
                     )
 
         unit = "fahrenheit" if w_cfg.temperature_unit.lower().startswith("f") else "celsius"
@@ -683,6 +789,7 @@ class FastIntentRouter:
                 handled=True,
                 skill="weather",
                 reply=f"I couldn't reach Open-Meteo for the {city} weather right now.",
+                mood="error",
             )
 
     def _geocode_city(self, city_query: str) -> Optional[Tuple[str, float, float]]:
@@ -701,7 +808,7 @@ class FastIntentRouter:
             return None
 
     # -------------------------------------------------------------------------
-    # Skill 7: Local Music Folder Playback
+    # Skill: Local Music Folder Playback
     # -------------------------------------------------------------------------
     def _try_music(self, text: str) -> RouterResult:
         low = text.lower().strip(" .!?")
@@ -711,7 +818,7 @@ class FastIntentRouter:
                 self._on_stop_audio()
             return RouterResult(handled=True, skill="music", reply="Music stopped.", action="stop")
 
-        if re.search(r"\b(play\s+(?:some\s+)?music|play\s+a\s+song|next\s+song|next\s+track|skip\s+song|play\s+next)\b", low):
+        if re.search(r"\b(play\s+(?:some\s+)?music|play\s+a\s+song|next\s+song|next\s+track|advance\s+song|play\s+next)\b", low):
             music_dir = self.config.resolve_path(self.config.router.music_dir)
             tracks: List[Path] = []
             if music_dir.is_dir():
@@ -734,13 +841,14 @@ class FastIntentRouter:
                 handled=True,
                 skill="music",
                 reply=f"Playing {clean_title}.",
+                mood="happy",
                 data={"track": str(track)},
             )
 
         return RouterResult(handled=False)
 
     # -------------------------------------------------------------------------
-    # Skill 8A: Unit Conversions
+    # Skill: Unit Conversions
     # -------------------------------------------------------------------------
     def _try_unit_conversion(self, text: str) -> RouterResult:
         low = text.lower().strip(" .!?")
@@ -755,7 +863,6 @@ class FastIntentRouter:
             low,
         )
         if not m:
-            # Also match: "how many grams in 5 ounces"
             m_alt = re.search(
                 r"\bhow\s+many\s+(grams?|g|kilograms?|kg|pounds?|lbs?|ounces?|oz|kilometers?|km|miles?|meters?|feet|celsius|fahrenheit|milliliters?|ml|liters?|cups?)\s+"
                 r"(?:are\s+)?in\s+(-?\d+(?:\.\d+)?)\s+"
@@ -816,7 +923,6 @@ class FastIntentRouter:
         if f_c == "celsius" and t_c == "fahrenheit":
             return (val * 9.0 / 5.0) + 32.0, "degrees Celsius", "degrees Fahrenheit"
 
-        # Linear conversions: (from, to) -> factor
         factors: Dict[Tuple[str, str], float] = {
             ("miles", "kilometers"): 1.609344,
             ("kilometers", "miles"): 0.621371,
@@ -843,12 +949,11 @@ class FastIntentRouter:
         return None
 
     # -------------------------------------------------------------------------
-    # Skill 8B: Simple Math
+    # Skill: Simple Math
     # -------------------------------------------------------------------------
     def _try_math(self, text: str) -> RouterResult:
         low = text.lower().strip(" .!?")
 
-        # Percentage: "what is 15 percent of 240"
         m_pct = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+(\d+(?:\.\d+)?)\b", low)
         if m_pct:
             pct = float(m_pct.group(1))
@@ -861,7 +966,6 @@ class FastIntentRouter:
                 data={"answer": ans},
             )
 
-        # Square root: "square root of 81"
         m_sqrt = re.search(r"\bsquare\s+root\s+of\s+(\d+(?:\.\d+)?)\b", low)
         if m_sqrt:
             val = float(m_sqrt.group(1))
@@ -873,7 +977,6 @@ class FastIntentRouter:
                 data={"answer": ans},
             )
 
-        # Natural language arithmetic expression
         expr = re.sub(r"^(?:what(?:'s|\s+is)|calculate|compute|how\s+much\s+is)\s+", "", low).strip()
         expr = re.sub(r"\bplus\b", "+", expr)
         expr = re.sub(r"\bminus\b", "-", expr)
@@ -900,7 +1003,7 @@ class FastIntentRouter:
         return RouterResult(handled=False)
 
     # -------------------------------------------------------------------------
-    # Skill 9: "What can you do?" Help
+    # Skill: "What can you do?" Help
     # -------------------------------------------------------------------------
     def _try_help(self, text: str) -> RouterResult:
         low = text.lower().strip(" .!?")
@@ -912,8 +1015,8 @@ class FastIntentRouter:
                 handled=True,
                 skill="help",
                 reply=(
-                    "I can set timers and alarms, save reminders and to-do lists, tell you the time, date, and local weather, "
-                    "do quick math and unit conversions, play your music, or chat about anything using my local brain!"
+                    "I can control your Hubspace lights, set timers and alarms, save reminders and to-do lists, "
+                    "tell you the time, date, and weather, do quick math and conversions, play music, or chat locally!"
                 ),
             )
         return RouterResult(handled=False)

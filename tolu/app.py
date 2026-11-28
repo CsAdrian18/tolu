@@ -19,8 +19,10 @@ from tolu.audio import (
 from tolu.config import ToluConfig, ToluState, load_config
 from tolu.diagnostics import print_diagnostics_report
 from tolu.llm import OllamaBrain
+from tolu.memory_monitor import format_memory_report, get_memory_stats
 from tolu.router import FastIntentRouter
 from tolu.server import ToluUIServer
+from tolu.smart_light import HubspaceLightController
 from tolu.storage import ToluStorage
 from tolu.stt import FasterWhisperSTT, normalize_name_aliases
 from tolu.tts import PiperTTS
@@ -44,11 +46,13 @@ class ToluAssistant:
         brain: Optional[OllamaBrain] = None,
         tts: Optional[PiperTTS] = None,
         storage: Optional[ToluStorage] = None,
+        light_controller: Optional[HubspaceLightController] = None,
         ui_server: Optional[ToluUIServer] = None,
         chime_player: Callable[[bytes], None] = play_wav_bytes,
     ) -> None:
         self.config = config
         self.storage = storage or ToluStorage(config.resolve_path(config.router.db_path))
+        self.lights = light_controller or HubspaceLightController(config)
         self.wake_word = wake_word or WakeWordDetector(config)
         self.recorder = recorder or AudioRecorderVAD(config.audio)
         self.stt = stt or FasterWhisperSTT(config.stt)
@@ -57,6 +61,7 @@ class ToluAssistant:
         self.router = router or FastIntentRouter(
             config=config,
             storage=self.storage,
+            light_controller=self.lights,
             on_volume_change=self.tts.set_volume,
             on_stop_audio=self.tts.stop,
             on_play_music=self._play_music_file,
@@ -78,6 +83,7 @@ class ToluAssistant:
         self._manual_wake_event = threading.Event()
         self._state_history: List[ToluState] = [ToluState.IDLE]
         self._last_timings_ms: Dict[str, float] = {}
+        self._startup_memory_report: str = ""
 
     @property
     def state_history(self) -> List[ToluState]:
@@ -87,15 +93,21 @@ class ToluAssistant:
     def last_timings_ms(self) -> Dict[str, float]:
         return dict(self._last_timings_ms)
 
-    def preload_models(self) -> None:
-        """Preload STT, TTS, and warm up Ollama in RAM so first response has no cold start."""
+    @property
+    def startup_memory_report(self) -> str:
+        return self._startup_memory_report
+
+    def preload_models(self) -> str:
+        """Preload STT, TTS, and warm up Ollama once at startup, then report RAM usage."""
         t0 = time.perf_counter()
-        logger.info("Preloading local models (STT, Piper TTS, Ollama warm-up)...")
+        logger.info("Preloading local models once at startup (STT, Piper TTS, Ollama warm-up)...")
         self.stt.preload()
         self.tts.preload()
         self.brain.preload()
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        logger.info("Model preloading complete in %.0f ms.", elapsed_ms)
+        self._startup_memory_report = format_memory_report()
+        logger.info("Model preloading complete in %.0f ms. %s", elapsed_ms, self._startup_memory_report)
+        return self._startup_memory_report
 
     def _play_music_file(self, track_path: Path) -> None:
         if track_path.suffix.lower() == ".wav" and track_path.is_file():
@@ -193,15 +205,32 @@ class ToluAssistant:
             reply_text = route_res.reply
             metrics["source"] = f"router:{route_res.skill}"  # type: ignore[assignment]
             metrics["llm_ms"] = 0.0
-            self._set_state(
-                ToluState.SPEAKING,
-                level=0.0,
-                transcript=normalized,
-                reply=reply_text,
-            )
+
+            if route_res.mood == "error":
+                self._set_state(
+                    ToluState.ERROR,
+                    level=0.0,
+                    transcript=normalized,
+                    reply=reply_text,
+                )
+            else:
+                self._set_state(
+                    ToluState.SPEAKING,
+                    level=0.0,
+                    transcript=normalized,
+                    reply=reply_text,
+                )
+
             t_tts0 = time.perf_counter()
             if speak_reply and route_res.action != "stop":
                 self._speak_safe(reply_text)
+            if route_res.mood == "happy":
+                self._set_state(
+                    ToluState.HAPPY,
+                    level=0.0,
+                    transcript=normalized,
+                    reply=reply_text,
+                )
             metrics["tts_ms"] = round((time.perf_counter() - t_tts0) * 1000.0, 1)
             metrics["total_turn_ms"] = round((time.perf_counter() - t_start) * 1000.0, 1)
             self._last_timings_ms = dict(metrics)
@@ -266,7 +295,7 @@ class ToluAssistant:
             logger.error("LLM error: %s", llm_exc)
             reply_text = self.config.assistant.fallback_error_reply
             self._set_state(
-                ToluState.SPEAKING,
+                ToluState.ERROR,
                 level=0.0,
                 transcript=normalized,
                 reply=reply_text,
@@ -280,7 +309,7 @@ class ToluAssistant:
         self._last_timings_ms = dict(metrics)
         logger.info(
             "[TIMING] source=ollama(%s) | router=%.1fms | first_audio=%.1fms | total=%.1fms",
-            self.config.llm.model,
+            self.config.llm.fallback_model if self.brain.used_fallback_last_turn else self.config.llm.model,
             metrics.get("router_ms", 0.0),
             metrics["first_audio_ms"],
             total_ms,
@@ -323,14 +352,14 @@ class ToluAssistant:
             except Exception as stt_exc:
                 logger.error("STT transcription error: %s", stt_exc)
                 fallback = self.config.assistant.fallback_error_reply
-                self._set_state(ToluState.SPEAKING, level=0.0, reply=fallback)
+                self._set_state(ToluState.ERROR, level=0.0, reply=fallback)
                 self._speak_safe(fallback)
                 return fallback
 
             timings["stt_ms"] = round((time.perf_counter() - t_stt0) * 1000.0, 1)
             if not user_text or not user_text.strip():
                 fallback = self.config.assistant.fallback_error_reply
-                self._set_state(ToluState.SPEAKING, level=0.0, transcript="", reply=fallback)
+                self._set_state(ToluState.ERROR, level=0.0, transcript="", reply=fallback)
                 self._speak_safe(fallback)
                 return None
 
@@ -346,7 +375,7 @@ class ToluAssistant:
         except Exception as exc:
             logger.error("Unexpected error during voice interaction: %s", exc)
             fallback = self.config.assistant.fallback_error_reply
-            self._set_state(ToluState.SPEAKING, level=0.0, reply=fallback)
+            self._set_state(ToluState.ERROR, level=0.0, reply=fallback)
             self._speak_safe(fallback)
             return fallback
         finally:
@@ -362,7 +391,7 @@ class ToluAssistant:
                         msg = f"Heads up! Your {t['label']} is done!"
                         logger.info("[TIMER EXPIRED] %s", msg)
                         self.play_wake_chime()
-                        self._set_state(ToluState.SPEAKING, reply=msg)
+                        self._set_state(ToluState.HAPPY, reply=msg)
                         self._speak_safe(msg)
                         self._set_state(ToluState.IDLE)
 
@@ -371,7 +400,7 @@ class ToluAssistant:
                         msg = f"Reminder: {r['text']}."
                         logger.info("[REMINDER DUE] %s", msg)
                         self.play_wake_chime()
-                        self._set_state(ToluState.SPEAKING, reply=msg)
+                        self._set_state(ToluState.HAPPY, reply=msg)
                         self._speak_safe(msg)
                         self._set_state(ToluState.IDLE)
 
@@ -382,7 +411,7 @@ class ToluAssistant:
         threading.Thread(target=_worker, name="tolu-timer-daemon", daemon=True).start()
 
     def _start_windows_spacebar_listener(self) -> None:
-        """Listen for SPACEBAR press in Windows terminal for instant Push-to-Talk testing."""
+        """Listen for SPACEBAR press in Windows terminal as a backup Push-to-Talk trigger."""
         if not self.config.wake_word.push_to_talk_spacebar or sys.platform != "win32":
             return
 
@@ -424,11 +453,14 @@ class ToluAssistant:
 
         if self.config.assistant.preload_models and mic_stream is None:
             self.preload_models()
+        else:
+            self._startup_memory_report = format_memory_report()
+            logger.info("%s", self._startup_memory_report)
 
         if serve_ui:
             self.ui.start(serve_http=True)
             logger.info(
-                "Tolu UI running at http://%s:%d (WebSocket ws://%s:%d) — Wake phrase: '%s' (or press SPACEBAR)",
+                "Tolu UI running at http://%s:%d (WebSocket ws://%s:%d) — Wake phrase: '%s' (backup key: SPACEBAR)",
                 self.config.ui.http_host,
                 self.ui.http_port,
                 self.config.ui.ws_host,
@@ -481,7 +513,8 @@ class ToluAssistant:
     def run_text_cli(self, speak_replies: bool = False) -> None:
         """Interactive terminal chat mode (`tolu --text`) with no microphone required."""
         print("=" * 70)
-        print(f"  {self.config.assistant.name} — Interactive Text Mode (`tolu --text`)")
+        print(f"  {self.config.assistant.name} ({self.config.assistant.pronouns}) — Interactive Text Mode (`tolu --text`)")
+        print(f"  {format_memory_report()}")
         print("  Type any command or question (or 'exit' / 'quit' to leave).")
         print("=" * 70)
 
@@ -518,7 +551,7 @@ def build_tolu(config_path: str | Path = "config.yaml") -> ToluAssistant:
 
 def main() -> None:
     """CLI entry point supporting `tolu`, `tolu --text`, and `tolu --check`."""
-    parser = argparse.ArgumentParser(description="Tolu: Fast Local-First AI Voice Assistant")
+    parser = argparse.ArgumentParser(description="Tolu: Fast Local-First AI Voice Companion")
     parser.add_argument(
         "-c",
         "--config",

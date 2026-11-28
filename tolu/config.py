@@ -11,17 +11,20 @@ import yaml
 
 
 class ToluState(str, Enum):
-    """Visual and behavioral states of Tolu."""
+    """Visual and behavioral states of Tolu's face."""
 
     IDLE = "idle"
     LISTENING = "listening"
     THINKING = "thinking"
     SPEAKING = "speaking"
+    HAPPY = "happy"
+    ERROR = "error"
 
 
 @dataclass
 class AssistantConfig:
     name: str = "Tolu"
+    pronouns: str = "she/her"
     system_prompt_file: str = "prompts/tolu_system_prompt.txt"
     memory_turns: int = 6
     preload_models: bool = True
@@ -60,7 +63,7 @@ class AudioConfig:
     use_silero_vad: bool = True
     silero_threshold: float = 0.50
     vad_speech_rms_threshold: float = 220.0
-    vad_silence_duration_sec: float = 0.75
+    vad_silence_duration_sec: float = 1.5
     vad_min_speech_sec: float = 0.24
     vad_max_record_sec: float = 12.0
 
@@ -72,7 +75,7 @@ class AudioConfig:
 @dataclass
 class STTConfig:
     engine: str = "faster-whisper"
-    model_size: str = "base.en"
+    model_size: str = "tiny.en"
     device: str = "cpu"
     compute_type: str = "int8"
     language: str = "en"
@@ -80,6 +83,14 @@ class STTConfig:
     name_aliases: List[str] = field(
         default_factory=lambda: ["Tolu", "Tulu", "Cholu", "Toolu", "Tolo"]
     )
+
+
+@dataclass
+class SmartLightConfig:
+    enabled: bool = True
+    provider: str = "hubspace"
+    default_light_name: Optional[str] = None
+    timeout_sec: float = 6.0
 
 
 @dataclass
@@ -96,14 +107,15 @@ class RouterConfig:
     enabled: bool = True
     db_path: str = "data/tolu.db"
     music_dir: str = "music"
+    smart_light: SmartLightConfig = field(default_factory=SmartLightConfig)
     weather: WeatherConfig = field(default_factory=WeatherConfig)
 
 
 @dataclass
 class CloudFallbackConfig:
     enabled: bool = False
-    endpoint: str = "https://api.openai.com/v1/chat/completions"
-    model: str = "gpt-4o-mini"
+    endpoint: str = ""
+    model: str = ""
     api_key_env: str = "TOLU_CLOUD_API_KEY"
     timeout_sec: float = 4.0
 
@@ -111,13 +123,16 @@ class CloudFallbackConfig:
 @dataclass
 class LLMConfig:
     provider: str = "ollama"
-    host: str = "http://127.0.0.1:11434"
-    model: str = "llama3.2:3b"
+    host: str = "http://localhost:11434"
+    model: str = "llama3.2:1b"
+    fallback_host: str = "http://localhost:11434"
+    fallback_model: str = "tinyllama"
     temperature: float = 0.65
-    max_tokens: int = 120
+    max_tokens: int = 90
     timeout_sec: float = 20.0
     stream: bool = True
     keep_alive: str = "30m"
+    disable_thinking: bool = True
     cloud_fallback: CloudFallbackConfig = field(default_factory=CloudFallbackConfig)
 
 
@@ -127,7 +142,7 @@ class TTSConfig:
     voice: str = "en_US-amy-medium"
     model_path: str = "models/piper/en_US-amy-medium.onnx"
     config_path: str = "models/piper/en_US-amy-medium.onnx.json"
-    piper_binary: str = "piper"
+    piper_binary: "str" = "piper"
     speaker_id: int = 0
     length_scale: float = 0.94
     noise_scale: float = 0.667
@@ -138,10 +153,12 @@ class TTSConfig:
 @dataclass
 class UIColorsConfig:
     background: str = "#0B0C14"
-    idle: str = "#FF6B6B"
+    idle: str = "#FF6B8B"
     listening: str = "#00F5D4"
-    thinking: str = "#9B5DE5"
-    speaking: str = "#FF8E53"
+    thinking: str = "#A66CFF"
+    speaking: str = "#FF8E72"
+    happy: str = "#FFD166"
+    error: str = "#FF4D6D"
     accent: str = "#4CC9F0"
     text: str = "#F8F9FA"
 
@@ -206,9 +223,12 @@ def load_config(config_path: str | Path = "config.yaml") -> ToluConfig:
 
     router_raw = dict(raw.get("router") or {})
     weather_raw = router_raw.pop("weather", None)
+    light_raw = router_raw.pop("smart_light", None)
     router_cfg = _merge_dataclass(RouterConfig, router_raw)
     if isinstance(weather_raw, dict):
         router_cfg.weather = _merge_dataclass(WeatherConfig, weather_raw)
+    if isinstance(light_raw, dict):
+        router_cfg.smart_light = _merge_dataclass(SmartLightConfig, light_raw)
 
     llm_raw = dict(raw.get("llm") or {})
     cloud_raw = llm_raw.pop("cloud_fallback", None)

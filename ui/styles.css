@@ -1,9 +1,11 @@
 :root {
   --bg-color: #0B0C14;
-  --color-idle: #FF6B6B;
+  --color-idle: #FF6B8B;
   --color-listening: #00F5D4;
-  --color-thinking: #9B5DE5;
-  --color-speaking: #FF8E53;
+  --color-thinking: #A66CFF;
+  --color-speaking: #FF8E72;
+  --color-happy: #FFD166;
+  --color-error: #FF4D6D;
   --color-accent: #4CC9F0;
   --color-text: #F8F9FA;
   --active-color: var(--color-idle);
@@ -38,6 +40,8 @@ body[data-state="idle"] { --active-color: var(--color-idle); }
 body[data-state="listening"] { --active-color: var(--color-listening); }
 body[data-state="thinking"] { --active-color: var(--color-thinking); }
 body[data-state="speaking"] { --active-color: var(--color-speaking); }
+body[data-state="happy"] { --active-color: var(--color-happy); }
+body[data-state="error"] { --active-color: var(--color-error); }
 
 /* Ambient Radial Background Blobs */
 .ambient-bg {
@@ -51,10 +55,10 @@ body[data-state="speaking"] { --active-color: var(--color-speaking); }
 .aura-blob {
   position: absolute;
   border-radius: 50%;
-  filter: blur(110px);
+  filter: blur(115px);
   opacity: 0.22;
-  transition: background-color 0.9s cubic-bezier(0.22, 1, 0.36, 1),
-              transform 1.2s ease-out;
+  transition: background-color 0.85s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 1.1s ease-out;
 }
 
 .aura-primary {
@@ -280,7 +284,7 @@ body[data-state="speaking"] { --active-color: var(--color-speaking); }
 }
 
 .tolu-tag {
-  background: rgba(255, 107, 107, 0.16);
+  background: rgba(255, 107, 139, 0.16);
   color: var(--active-color);
   transition: color 0.4s ease;
 }

@@ -1,4 +1,4 @@
-"""Tolu: Fast Local-First AI Voice Assistant for Windows & Raspberry Pi."""
+"""Tolu: Fast Local-First AI Voice Companion for Raspberry Pi 4 & Windows."""
 
 from tolu.app import ToluAssistant, build_tolu
 from tolu.audio import (
@@ -14,9 +14,11 @@ from tolu.audio import (
 )
 from tolu.config import ToluConfig, ToluState, load_config
 from tolu.diagnostics import CheckItem, collect_diagnostics, print_diagnostics_report
-from tolu.llm import OllamaBrain, clean_for_speech
+from tolu.llm import OllamaBrain, clean_for_speech, strip_thinking_blocks
+from tolu.memory_monitor import MemoryStats, format_memory_report, get_memory_stats
 from tolu.router import FastIntentRouter, RouterResult
 from tolu.server import ToluUIServer
+from tolu.smart_light import HubspaceLightController
 from tolu.storage import ToluStorage
 from tolu.stt import FasterWhisperSTT, normalize_name_aliases
 from tolu.tts import PiperTTS, split_into_sentences
@@ -27,6 +29,8 @@ __all__ = [
     "CheckItem",
     "FastIntentRouter",
     "FasterWhisperSTT",
+    "HubspaceLightController",
+    "MemoryStats",
     "OllamaBrain",
     "PiperTTS",
     "RouterResult",
@@ -42,7 +46,9 @@ __all__ = [
     "collect_diagnostics",
     "compute_rms_level",
     "extract_wav_envelope",
+    "format_memory_report",
     "generate_cheerful_chime",
+    "get_memory_stats",
     "list_audio_devices",
     "load_config",
     "normalize_name_aliases",
@@ -51,4 +57,5 @@ __all__ = [
     "resolve_device_id",
     "split_into_sentences",
     "stop_playback",
+    "strip_thinking_blocks",
 ]

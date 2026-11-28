@@ -1,7 +1,7 @@
 [Unit]
 Description=Tolu Full-Screen Kiosk Visual UI
-After=graphical.target tolu-assistant.service
-Requires=tolu-assistant.service
+After=graphical.target tolu.service
+Requires=tolu.service
 
 [Service]
 Type=simple

@@ -75,7 +75,7 @@ class PiperTTS:
             )
             return True
         except Exception as exc:
-            logger.debug("Piper Python package preload skipped (%s); will use piper CLI if available.", exc)
+            logger.debug("Piper Python package preload bypassed (%s); will use piper CLI if available.", exc)
             return model_path.is_file()
 
     def synthesize(self, text: str) -> bytes:

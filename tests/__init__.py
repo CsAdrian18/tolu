@@ -1,1 +1,1 @@
-"""Test suite for Kip."""
+"""Test suite for Tolu."""

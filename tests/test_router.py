@@ -1,9 +1,8 @@
-"""Unit tests for Tolu's Fast Intent Router and every built-in local skill."""
+"""Unit tests for Tolu's Fast Intent Router, Hubspace smart light commands, and every built-in local skill."""
 
 from __future__ import annotations
 
 import datetime as dt
-import re
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -11,6 +10,7 @@ import pytest
 
 from tolu.config import ToluConfig
 from tolu.router import FastIntentRouter, RouterResult
+from tolu.smart_light import HubspaceLightController
 from tolu.storage import ToluStorage
 
 
@@ -27,18 +27,30 @@ def router_setup(tmp_path: Path):
     fixed_now = dt.datetime(2026, 11, 21, 14, 30, 0)
     storage = ToluStorage(tmp_path / "data" / "test_tolu.db", clock=lambda: fixed_now.timestamp())
     mock_http = MagicMock()
+    mock_lights = MagicMock(spec=HubspaceLightController)
+    mock_lights.turn_on.return_value = (True, "Turned the lights on.")
+    mock_lights.turn_off.return_value = (True, "Turned the lights off.")
+    mock_lights.set_brightness.side_effect = lambda pct, light_name=None: (
+        True,
+        f"Set the lights to {pct} percent.",
+    )
+    mock_lights.set_color.side_effect = lambda color, light_name=None: (
+        True,
+        f"Changed the lights to {color}.",
+    )
 
     router = FastIntentRouter(
         config=cfg,
         storage=storage,
+        light_controller=mock_lights,
         http_client=mock_http,
         now_fn=lambda: fixed_now,
     )
-    return router, storage, mock_http, tmp_path
+    return router, storage, mock_http, mock_lights, tmp_path
 
 
 def test_strip_wake_prefix_and_mishears(router_setup) -> None:
-    router, _, _, _ = router_setup
+    router, _, _, _, _ = router_setup
     assert router.strip_wake_prefix("Hey Tolu, what time is it?") == "what time is it?"
     assert router.strip_wake_prefix("Hi Tulu set a timer for 5 minutes") == "set a timer for 5 minutes"
     assert router.strip_wake_prefix("Cholu, add milk to my list") == "add milk to my list"
@@ -46,8 +58,45 @@ def test_strip_wake_prefix_and_mishears(router_setup) -> None:
     assert router.strip_wake_prefix("Okay Tolo, stop") == "stop"
 
 
+def test_hubspace_smart_light_commands_and_unreachable_fallback(router_setup) -> None:
+    router, _, _, mock_lights, _ = router_setup
+
+    r_off = router.route("Tolu, lights off")
+    assert r_off.handled is True
+    assert r_off.skill == "smart_light"
+    assert r_off.reply == "Turned the lights off."
+    assert r_off.mood == "happy"
+    mock_lights.turn_off.assert_called_once()
+
+    r_on = router.route("Hey Tolu, turn on the lights")
+    assert r_on.handled is True
+    assert r_on.skill == "smart_light"
+    assert r_on.reply == "Turned the lights on."
+    mock_lights.turn_on.assert_called_once()
+
+    r_bright = router.route("Tolu, set the lights to 50 percent")
+    assert r_bright.handled is True
+    assert r_bright.skill == "smart_light"
+    assert "50 percent" in r_bright.reply
+
+    r_color = router.route("Tolu, make the lights coral")
+    assert r_color.handled is True
+    assert r_color.skill == "smart_light"
+    assert "coral" in r_color.reply
+
+    # Simulate unreachable light
+    mock_lights.turn_off.return_value = (
+        False,
+        "I couldn't reach your Hubspace light right now. It might be offline or unreachable.",
+    )
+    r_err = router.route("Tolu, lights off")
+    assert r_err.handled is True
+    assert r_err.mood == "error"
+    assert "couldn't reach your Hubspace light" in r_err.reply
+
+
 def test_timers_and_alarms_skill(router_setup) -> None:
-    router, storage, _, _ = router_setup
+    router, storage, _, _, _ = router_setup
 
     res = router.route("Hey Tolu, set a timer for 10 minutes")
     assert res.handled is True
@@ -72,7 +121,7 @@ def test_timers_and_alarms_skill(router_setup) -> None:
 
 
 def test_reminders_sqlite_skill(router_setup) -> None:
-    router, storage, _, _ = router_setup
+    router, storage, _, _, _ = router_setup
 
     r1 = router.route("remind me at 6 to call mom")
     assert r1.handled is True
@@ -99,7 +148,7 @@ def test_reminders_sqlite_skill(router_setup) -> None:
 
 
 def test_time_and_date_skill(router_setup) -> None:
-    router, _, _, _ = router_setup
+    router, _, _, _, _ = router_setup
 
     t_res = router.route("what time is it?")
     assert t_res.handled is True
@@ -113,7 +162,7 @@ def test_time_and_date_skill(router_setup) -> None:
 
 
 def test_weather_open_meteo_skill(router_setup) -> None:
-    router, _, mock_http, _ = router_setup
+    router, _, mock_http, _, _ = router_setup
 
     fake_resp = MagicMock()
     fake_resp.raise_for_status.return_value = None
@@ -135,7 +184,7 @@ def test_weather_open_meteo_skill(router_setup) -> None:
 
 
 def test_volume_and_stop_skill(router_setup) -> None:
-    router, _, _, _ = router_setup
+    router, _, _, _, _ = router_setup
 
     r_up = router.route("volume up")
     assert r_up.handled is True
@@ -156,7 +205,7 @@ def test_volume_and_stop_skill(router_setup) -> None:
 
 
 def test_notes_and_todo_list_sqlite_skill(router_setup) -> None:
-    router, storage, _, _ = router_setup
+    router, storage, _, _, _ = router_setup
 
     r_add1 = router.route("add eggs to my list")
     assert r_add1.handled is True
@@ -182,15 +231,13 @@ def test_notes_and_todo_list_sqlite_skill(router_setup) -> None:
 
 
 def test_music_skill(router_setup) -> None:
-    router, _, _, tmp_path = router_setup
+    router, _, _, _, tmp_path = router_setup
 
-    # Empty folder message first
     r_empty = router.route("play some music")
     assert r_empty.handled is True
     assert r_empty.skill == "music"
     assert "empty" in r_empty.reply
 
-    # Add a local track
     music_dir = tmp_path / "music"
     music_dir.mkdir(parents=True, exist_ok=True)
     track = music_dir / "lofi_chill_beats.wav"
@@ -206,7 +253,7 @@ def test_music_skill(router_setup) -> None:
 
 
 def test_math_and_unit_conversions_skill(router_setup) -> None:
-    router, _, _, _ = router_setup
+    router, _, _, _, _ = router_setup
 
     r_mul = router.route("what is 25 times 14?")
     assert r_mul.handled is True
@@ -236,14 +283,13 @@ def test_math_and_unit_conversions_skill(router_setup) -> None:
 
 
 def test_help_and_custom_skill_registration(router_setup) -> None:
-    router, _, _, _ = router_setup
+    router, _, _, _, _ = router_setup
 
     r_help = router.route("what can you do?")
     assert r_help.handled is True
     assert r_help.skill == "help"
-    assert "timers" in r_help.reply
+    assert "Hubspace lights" in r_help.reply
 
-    # Register a custom skill
     router.register_skill(
         "coin_flip",
         r"\bflip\s+a\s+coin\b",
@@ -254,6 +300,5 @@ def test_help_and_custom_skill_registration(router_setup) -> None:
     assert r_custom.skill == "coin_flip"
     assert r_custom.reply == "It landed on heads!"
 
-    # Unmatched conversational query returns handled=False so Ollama handles it
     r_unmatched = router.route("Tell me a bedtime story about a friendly robot")
     assert r_unmatched.handled is False

@@ -1,4 +1,4 @@
-"""Local offline LLM conversation brain using Ollama with token/sentence streaming, keep_alive, and optional cloud fallback."""
+"""Local offline LLM conversation brain using Ollama with token/sentence streaming, keep_alive, tinyllama fallback, and thinking-tag stripping."""
 
 from __future__ import annotations
 
@@ -17,19 +17,33 @@ from tolu.config import ToluConfig
 logger = logging.getLogger(__name__)
 
 DEFAULT_TOLU_PROMPT = (
-    "You are Tolu, a lively, warm, upbeat, playful, and slightly witty female AI companion. "
-    "Keep your replies concise (1 to 2 short, natural spoken sentences unless asked for more). "
+    "You are Tolu (she/her), a warm, confident, upbeat, and slightly playful female AI companion "
+    "running 100% locally on a Raspberry Pi with no cloud. Keep your replies concise "
+    "(1 to 2 short, natural spoken sentences unless asked for more). "
     "Never output markdown, lists, asterisks, or emojis."
 )
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 
-def clean_for_speech(text: str) -> str:
-    """Strip markdown formatting and collapse whitespace so Piper TTS reads clean spoken sentences."""
+def strip_thinking_blocks(text: str) -> str:
+    """Remove `<think>...</think>` reasoning blocks (e.g. from Qwen3) so Tolu never speaks them aloud."""
     if not text:
         return ""
-    cleaned = text
+    cleaned = _THINK_BLOCK_RE.sub(" ", text)
+    # Also strip any unclosed trailing <think>... block
+    if "<think>" in cleaned.lower():
+        idx = cleaned.lower().find("<think>")
+        cleaned = cleaned[:idx]
+    return cleaned.strip()
+
+
+def clean_for_speech(text: str, strip_thinking: bool = True) -> str:
+    """Strip thinking tags, markdown formatting, and collapse whitespace so Piper TTS reads clean spoken sentences."""
+    if not text:
+        return ""
+    cleaned = strip_thinking_blocks(text) if strip_thinking else text
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
     cleaned = re.sub(r"```[a-zA-Z0-9_-]*", " ", cleaned)
     cleaned = re.sub(r"(?m)^\s*#{1,6}\s*", "", cleaned)
@@ -39,7 +53,7 @@ def clean_for_speech(text: str) -> str:
 
 
 class OllamaBrain:
-    """Local LLM brain powered by Ollama with streaming sentences, keep_alive, and optional cloud fallback."""
+    """Local LLM brain powered by Ollama with streaming sentences, keep_alive, and local tinyllama fallback."""
 
     def __init__(
         self,
@@ -51,6 +65,7 @@ class OllamaBrain:
         self._assistant_cfg = config.assistant
         self._prompt_path: Path = config.resolve_path(self._assistant_cfg.system_prompt_file)
         self._client = http_client or httpx.Client(timeout=self._llm_cfg.timeout_sec)
+        self._used_fallback_last_turn: bool = False
 
         max_messages = max(2, int(self._assistant_cfg.memory_turns) * 2)
         self._history: Deque[Dict[str, str]] = deque(maxlen=max_messages)
@@ -62,6 +77,10 @@ class OllamaBrain:
     @property
     def history(self) -> List[Dict[str, str]]:
         return list(self._history)
+
+    @property
+    def used_fallback_last_turn(self) -> bool:
+        return self._used_fallback_last_turn
 
     def load_system_prompt(self) -> str:
         """Read Tolu's system prompt from disk so user edits apply immediately."""
@@ -90,18 +109,23 @@ class OllamaBrain:
             resp.raise_for_status()
             return True
         except Exception as exc:
-            logger.warning("Could not warm up Ollama model '%s': %s", self._llm_cfg.model, exc)
+            logger.warning("Could not warm up primary Ollama model '%s': %s", self._llm_cfg.model, exc)
             return False
 
-    def _build_messages(self, user_text: str) -> List[Dict[str, str]]:
+    def _build_messages(self, user_text: str, model_name: str) -> List[Dict[str, str]]:
+        sys_prompt = self.load_system_prompt()
+        if self._llm_cfg.disable_thinking and "qwen3" in model_name.lower():
+            user_content = f"/no_think\n{user_text}"
+        else:
+            user_content = user_text
         return [
-            {"role": "system", "content": self.load_system_prompt()},
+            {"role": "system", "content": sys_prompt},
             *self._history,
-            {"role": "user", "content": user_text},
+            {"role": "user", "content": user_content},
         ]
 
     def chat(self, user_text: str) -> str:
-        """Send user_text + short-term history to local Ollama and return the full spoken reply."""
+        """Send user_text + short-term history to Ollama and return the full spoken reply."""
         cleaned_input = (user_text or "").strip()
         if not cleaned_input:
             return ""
@@ -109,16 +133,16 @@ class OllamaBrain:
         sentences = list(self.stream_chat(cleaned_input))
         return " ".join(s for s in sentences if s).strip()
 
-    def stream_chat(self, user_text: str) -> Iterator[str]:
-        """Stream reply from local Ollama sentence-by-sentence so Piper TTS can start speaking immediately."""
-        cleaned_input = (user_text or "").strip()
-        if not cleaned_input:
-            return
-
-        messages = self._build_messages(cleaned_input)
-        url = f"{self._llm_cfg.host.rstrip('/')}/api/chat"
+    def _query_ollama_endpoint(
+        self,
+        host: str,
+        model: str,
+        user_text: str,
+    ) -> Iterator[str]:
+        messages = self._build_messages(user_text, model)
+        url = f"{host.rstrip('/')}/api/chat"
         payload: Dict[str, Any] = {
-            "model": self._llm_cfg.model,
+            "model": model,
             "messages": messages,
             "stream": self._llm_cfg.stream,
             "keep_alive": self._llm_cfg.keep_alive,
@@ -127,81 +151,116 @@ class OllamaBrain:
                 "num_predict": self._llm_cfg.max_tokens,
             },
         }
+        if self._llm_cfg.disable_thinking and "qwen3" in model.lower():
+            payload["think"] = False
 
+        is_mock_client = type(self._client).__name__ in ("MagicMock", "NonCallableMagicMock")
+
+        if not self._llm_cfg.stream or is_mock_client:
+            response = self._client.post(url, json={**payload, "stream": False})
+            response.raise_for_status()
+            data = response.json()
+            raw_reply = ""
+            if isinstance(data, dict):
+                msg = data.get("message")
+                if isinstance(msg, dict):
+                    raw_reply = str(msg.get("content") or "")
+                elif "response" in data:
+                    raw_reply = str(data.get("response") or "")
+
+            stripped = strip_thinking_blocks(raw_reply) if self._llm_cfg.disable_thinking else raw_reply
+            for sent in _SENTENCE_SPLIT_RE.split(stripped.strip()):
+                clean_s = clean_for_speech(sent, strip_thinking=self._llm_cfg.disable_thinking)
+                if clean_s:
+                    yield clean_s
+            return
+
+        buffer = ""
+        in_think_tag = False
+        with self._client.stream("POST", url, json=payload) as resp:
+            resp.raise_for_status()
+            for line in resp.iter_lines():
+                if not line:
+                    continue
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                token = ""
+                msg = chunk.get("message")
+                if isinstance(msg, dict):
+                    token = str(msg.get("content") or "")
+                elif "response" in chunk:
+                    token = str(chunk.get("response") or "")
+                buffer += token
+
+                if self._llm_cfg.disable_thinking:
+                    buffer = _THINK_BLOCK_RE.sub("", buffer)
+                    if "<think>" in buffer.lower():
+                        in_think_tag = True
+                        continue
+                    if in_think_tag and "</think>" in buffer.lower():
+                        in_think_tag = False
+                        idx = buffer.lower().find("</think>") + len("</think>")
+                        buffer = buffer[idx:]
+
+                parts = _SENTENCE_SPLIT_RE.split(buffer)
+                if len(parts) > 1:
+                    for complete_part in parts[:-1]:
+                        clean_s = clean_for_speech(complete_part, strip_thinking=self._llm_cfg.disable_thinking)
+                        if clean_s:
+                            yield clean_s
+                    buffer = parts[-1]
+
+        tail = clean_for_speech(buffer, strip_thinking=self._llm_cfg.disable_thinking)
+        if tail:
+            yield tail
+
+    def stream_chat(self, user_text: str) -> Iterator[str]:
+        """Stream reply from primary Ollama model (`llama3.2:1b`), falling back to `tinyllama` if unavailable."""
+        cleaned_input = (user_text or "").strip()
+        if not cleaned_input:
+            return
+
+        self._used_fallback_last_turn = False
         collected_sentences: List[str] = []
 
         try:
-            # If streaming is enabled and the HTTP client supports `.stream()`, stream token chunks
-            if self._llm_cfg.stream and hasattr(self._client, "stream") and not isinstance(
-                getattr(self._client, "post", None),
-                object,  # checked below
+            for sent in self._query_ollama_endpoint(
+                self._llm_cfg.host,
+                self._llm_cfg.model,
+                cleaned_input,
             ):
-                pass
-
-            # Use non-streaming post if stream=False or if client.post is mocked in unit tests
-            post_attr = getattr(self._client, "post", None)
-            is_mock_client = type(self._client).__name__ in ("MagicMock", "NonCallableMagicMock")
-
-            if not self._llm_cfg.stream or is_mock_client:
-                response = self._client.post(url, json={**payload, "stream": False})
-                response.raise_for_status()
-                data = response.json()
-                raw_reply = ""
-                if isinstance(data, dict):
-                    msg = data.get("message")
-                    if isinstance(msg, dict):
-                        raw_reply = str(msg.get("content") or "")
-                    elif "response" in data:
-                        raw_reply = str(data.get("response") or "")
-
-                for sent in _SENTENCE_SPLIT_RE.split(raw_reply.strip()):
-                    clean_s = clean_for_speech(sent)
-                    if clean_s:
-                        collected_sentences.append(clean_s)
-                        yield clean_s
-            else:
-                buffer = ""
-                with self._client.stream("POST", url, json=payload) as resp:
-                    resp.raise_for_status()
-                    for line in resp.iter_lines():
-                        if not line:
-                            continue
-                        try:
-                            chunk = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-                        token = ""
-                        msg = chunk.get("message")
-                        if isinstance(msg, dict):
-                            token = str(msg.get("content") or "")
-                        elif "response" in chunk:
-                            token = str(chunk.get("response") or "")
-                        buffer += token
-
-                        # Yield complete sentences as soon as sentence punctuation + space appears
-                        parts = _SENTENCE_SPLIT_RE.split(buffer)
-                        if len(parts) > 1:
-                            for complete_part in parts[:-1]:
-                                clean_s = clean_for_speech(complete_part)
-                                if clean_s:
-                                    collected_sentences.append(clean_s)
-                                    yield clean_s
-                            buffer = parts[-1]
-
-                tail = clean_for_speech(buffer)
-                if tail:
-                    collected_sentences.append(tail)
-                    yield tail
-
-        except Exception as local_exc:
-            logger.warning("Local Ollama call failed: %s", local_exc)
-            # Optional cloud fallback (OFF by default)
-            cloud_reply = self._try_cloud_fallback(messages)
-            if cloud_reply:
-                collected_sentences.append(cloud_reply)
-                yield cloud_reply
-            else:
-                raise
+                collected_sentences.append(sent)
+                yield sent
+        except Exception as primary_exc:
+            logger.warning(
+                "Primary Ollama (%s @ %s) unavailable (%s); falling back to '%s' @ %s",
+                self._llm_cfg.model,
+                self._llm_cfg.host,
+                primary_exc,
+                self._llm_cfg.fallback_model,
+                self._llm_cfg.fallback_host,
+            )
+            self._used_fallback_last_turn = True
+            try:
+                for sent in self._query_ollama_endpoint(
+                    self._llm_cfg.fallback_host,
+                    self._llm_cfg.fallback_model,
+                    cleaned_input,
+                ):
+                    collected_sentences.append(sent)
+                    yield sent
+            except Exception as fallback_exc:
+                logger.warning("Local fallback model '%s' also failed: %s", self._llm_cfg.fallback_model, fallback_exc)
+                cloud_reply = self._try_cloud_fallback(
+                    self._build_messages(cleaned_input, self._llm_cfg.model)
+                )
+                if cloud_reply:
+                    collected_sentences.append(cloud_reply)
+                    yield cloud_reply
+                else:
+                    raise
 
         full_reply = " ".join(collected_sentences).strip()
         if full_reply:

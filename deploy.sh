@@ -6,12 +6,12 @@ set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
     echo "Usage: $0 <user@pi-host> [remote_dir]"
-    echo "Example: $0 aw@adrian-pi.local ~/KipHero"
+    echo "Example: $0 aw@adrian-pi.local ~/tolu"
     exit 1
 fi
 
 REMOTE_TARGET="$1"
-REMOTE_DIR="${2:-~/KipHero}"
+REMOTE_DIR="${2:-~/tolu}"
 SSH_PORT="${SSH_PORT:-22}"
 SSH_OPTS=(-p "${SSH_PORT}" -o StrictHostKeyChecking=accept-new)
 SCP_OPTS=(-P "${SSH_PORT}" -o StrictHostKeyChecking=accept-new)
@@ -32,6 +32,11 @@ if command -v rsync >/dev/null 2>&1; then
 else
     scp "${SCP_OPTS[@]}" pyproject.toml config.yaml README.md "${REMOTE_TARGET}:${REMOTE_DIR}/"
     scp -r "${SCP_OPTS[@]}" tolu ui prompts scripts systemd tests "${REMOTE_TARGET}:${REMOTE_DIR}/"
+fi
+
+if [[ -f .env ]]; then
+    scp "${SCP_OPTS[@]}" .env "${REMOTE_TARGET}:${REMOTE_DIR}/.env"
+    ssh "${SSH_OPTS[@]}" "${REMOTE_TARGET}" "chmod 600 ${REMOTE_DIR}/.env"
 fi
 
 echo "==> [3/3] Starting Tolu backend on ${REMOTE_TARGET} ..."
