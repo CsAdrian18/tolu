@@ -9,6 +9,13 @@ from typing import Any, Dict, List, Optional, Union
 
 import yaml
 
+DEFAULT_THINKING_FILLERS = [
+    "One sec.",
+    "Let me think.",
+    "Good question.",
+    "Okay, give me a second.",
+]
+
 
 class ToluState(str, Enum):
     """Visual and behavioral states of Tolu's face."""
@@ -28,11 +35,15 @@ class AssistantConfig:
     user_name: str = "Adrian"
     system_prompt_file: str = "prompts/tolu_system_prompt.txt"
     memory_file: str = "data/memory.json"
+    todo_file: str = "data/todo.json"
     memory_turns: int = 6
     preload_models: bool = True
     thinking_ack_enabled: bool = True
-    thinking_ack_delay_sec: float = 2.0
-    thinking_ack_phrase: str = "Mm, let me think."
+    thinking_ack_delay_sec: float = 2.5
+    thinking_ack_phrases: List[str] = field(
+        default_factory=lambda: list(DEFAULT_THINKING_FILLERS)
+    )
+    thinking_ack_phrase: str = "One sec."
     fallback_error_reply: str = "Sorry, I didn't catch that."
 
 
@@ -41,6 +52,7 @@ class WakeWordConfig:
     phrase: str = "hey Tolu"
     custom_model_path: str = "models/hey_tolu.onnx"
     placeholder_model: str = "hey_jarvis"
+    detection_threshold: Optional[float] = 0.45
     sensitivity: float = 0.55
     inference_framework: str = "onnx"
     cooldown_sec: float = 1.2
@@ -48,10 +60,14 @@ class WakeWordConfig:
 
     def __post_init__(self) -> None:
         self.sensitivity = max(0.01, min(0.99, float(self.sensitivity)))
+        if self.detection_threshold is not None:
+            self.detection_threshold = max(0.01, min(0.99, float(self.detection_threshold)))
 
     @property
     def threshold(self) -> float:
-        """Convert 0..1 sensitivity into openWakeWord score threshold (higher sensitivity -> lower threshold)."""
+        """Return explicit `detection_threshold` when set, else `1.0 - sensitivity`."""
+        if self.detection_threshold is not None:
+            return round(max(0.01, min(0.99, float(self.detection_threshold))), 4)
         return round(max(0.01, min(0.99, 1.0 - self.sensitivity)), 4)
 
 
@@ -100,9 +116,9 @@ class SmartLightConfig:
 
 @dataclass
 class WeatherConfig:
-    city: str = "New York"
-    latitude: float = 40.7128
-    longitude: float = -74.0060
+    city: str = "Tallahassee"
+    latitude: float = 30.4383
+    longitude: float = -84.2807
     temperature_unit: str = "fahrenheit"
     timeout_sec: float = 3.5
 
@@ -111,6 +127,7 @@ class WeatherConfig:
 class RouterConfig:
     enabled: bool = True
     db_path: str = "data/tolu.db"
+    todo_file: str = "data/todo.json"
     music_dir: str = "music"
     smart_light: SmartLightConfig = field(default_factory=SmartLightConfig)
     weather: WeatherConfig = field(default_factory=WeatherConfig)
@@ -132,8 +149,8 @@ class LLMConfig:
     model: str = "llama3.2:1b"
     fallback_host: str = "http://localhost:11434"
     fallback_model: str = "tinyllama"
-    temperature: float = 0.65
-    max_tokens: int = 90
+    temperature: float = 0.55
+    max_tokens: int = 80
     timeout_sec: float = 20.0
     stream: bool = True
     keep_alive: str = "30m"

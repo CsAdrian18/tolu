@@ -9,19 +9,27 @@ assistant:
   user_name: "Adrian"
   system_prompt_file: "prompts/tolu_system_prompt.txt"
   memory_file: "data/memory.json"      # Persistent local facts ("remember that...")
+  todo_file: "data/todo.json"          # Persistent local to-do list with optional due dates
   memory_turns: 6                      # Session short-term history (last 6 exchanges)
-  preload_models: true                 # Load models once at startup and report RAM usage
-  thinking_ack_enabled: true           # Speak a quick acknowledgment if LLM takes > 2s
-  thinking_ack_delay_sec: 2.0
-  thinking_ack_phrase: "Mm, let me think."
+  preload_models: true                 # Load models & pre-generate thinking fillers at startup
+  thinking_ack_enabled: true           # Speak one short natural filler phrase if reply takes > 2.5s
+  thinking_ack_delay_sec: 2.5
+  thinking_ack_phrases:
+    - "One sec."
+    - "Let me think."
+    - "Good question."
+    - "Okay, give me a second."
   fallback_error_reply: "Sorry, I didn't catch that."
 
 wake_word:
   phrase: "hey Tolu"
-  # Path to your custom openWakeWord model trained via Google Colab / scripts/train_wake_word.py.
+  # Path to your custom openWakeWord model trained via Google Colab.
   # Auto-used when present; falls back to placeholder_model ("hey_jarvis") otherwise.
   custom_model_path: "models/hey_tolu.onnx"
   placeholder_model: "hey_jarvis"
+  # Direct score threshold (0.01 to 0.99). Lower = more sensitive, Higher = stricter.
+  # Try 0.35 - 0.45 if wake detections feel hard to trigger, or 0.55+ if false positives occur.
+  detection_threshold: 0.45
   sensitivity: 0.55
   inference_framework: "onnx"
   cooldown_sec: 1.2
@@ -60,6 +68,7 @@ stt:
 router:
   enabled: true
   db_path: "data/tolu.db"
+  todo_file: "data/todo.json"
   music_dir: "music"
   smart_light:
     enabled: true
@@ -67,9 +76,9 @@ router:
     default_light_name: null
     timeout_sec: 6.0
   weather:
-    city: "New York"
-    latitude: 40.7128
-    longitude: -74.0060
+    city: "Tallahassee"
+    latitude: 30.4383
+    longitude: -84.2807
     temperature_unit: "fahrenheit"
     timeout_sec: 3.5
 
@@ -79,8 +88,8 @@ llm:
   model: "llama3.2:1b"
   fallback_host: "http://localhost:11434"
   fallback_model: "tinyllama"
-  temperature: 0.65
-  max_tokens: 90
+  temperature: 0.55
+  max_tokens: 80
   timeout_sec: 20.0
   stream: true
   keep_alive: "30m"
@@ -93,18 +102,13 @@ llm:
     timeout_sec: 4.0
 
 tts:
-  # Engine options: "kokoro" (kokoro-82M, natural human voice, default on PC) or "piper" (fast, Pi 4 default)
-  # If "kokoro" is selected but Kokoro model files are absent (or on a 4GB Pi 4 when auto_piper_on_pi=true),
-  # Tolu automatically falls back to Piper.
   engine: "kokoro"
   auto_piper_on_pi: true
-  # Kokoro-82M settings (natural female voices: "af_heart", "af_bella", "af_nicole")
   kokoro_voice: "af_heart"
   kokoro_model_path: "models/kokoro/kokoro-v1.0.int8.onnx"
   kokoro_voices_path: "models/kokoro/voices-v1.0.bin"
   kokoro_speed: 1.0
   kokoro_lang: "en-us"
-  # Piper TTS fallback / Raspberry Pi 4 default settings
   voice: "en_US-amy-medium"
   model_path: "models/piper/en_US-amy-medium.onnx"
   config_path: "models/piper/en_US-amy-medium.onnx.json"

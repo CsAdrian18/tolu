@@ -25,7 +25,11 @@ def router_setup(tmp_path: Path):
     cfg.router.weather.temperature_unit = "fahrenheit"
 
     fixed_now = dt.datetime(2026, 11, 21, 14, 30, 0)
-    storage = ToluStorage(tmp_path / "data" / "test_tolu.db", clock=lambda: fixed_now.timestamp())
+    storage = ToluStorage(
+        tmp_path / "data" / "test_tolu.db",
+        todo_path=tmp_path / "data" / "todo.json",
+        clock=lambda: fixed_now.timestamp(),
+    )
     mock_http = MagicMock()
     mock_lights = MagicMock(spec=HubspaceLightController)
     mock_lights.turn_on.return_value = (True, "Turned the lights on.")
@@ -207,10 +211,11 @@ def test_volume_and_stop_skill(router_setup) -> None:
 def test_notes_and_todo_list_sqlite_skill(router_setup) -> None:
     router, storage, _, _, _ = router_setup
 
-    r_add1 = router.route("add eggs to my list")
+    r_add1 = router.route("Hey Tolu, add post TikTok to my to-do list for tomorrow")
     assert r_add1.handled is True
     assert r_add1.skill == "todo"
-    assert "Added eggs" in r_add1.reply
+    assert "Added post TikTok to your list for tomorrow" in r_add1.reply
+    assert storage.todo_json.list_open_tasks()[0]["due_date"] == "2026-11-22"
 
     r_add2 = router.route("put almond milk on my to-do list")
     assert r_add2.handled is True
@@ -218,16 +223,48 @@ def test_notes_and_todo_list_sqlite_skill(router_setup) -> None:
 
     r_read = router.route("what's on my list?")
     assert r_read.handled is True
-    assert "eggs, and almond milk" in r_read.reply
+    assert "post TikTok for tomorrow, and almond milk" in r_read.reply
 
-    r_rem = router.route("remove eggs from my list")
-    assert r_rem.handled is True
-    assert "Removed eggs" in r_rem.reply
+    r_done = router.route("mark post TikTok done")
+    assert r_done.handled is True
+    assert "Marked post TikTok done" in r_done.reply
     assert len(storage.list_todos()) == 1
 
     r_clear = router.route("clear my list")
     assert r_clear.handled is True
     assert len(storage.list_todos()) == 0
+
+
+def test_daily_brief_weather_calendar_and_todo(router_setup) -> None:
+    router, storage, mock_http, _, tmp_path = router_setup
+
+    # Seed an overdue task and a task due today (2026-11-21)
+    storage.add_todo("pay electricity bill", due_date="2026-11-20")
+    storage.add_todo("post TikTok", due_date="2026-11-21")
+
+    # Mock Open-Meteo response for Tallahassee
+    router.config.router.weather.city = "Tallahassee"
+    fake_weather = MagicMock()
+    fake_weather.raise_for_status.return_value = None
+    fake_weather.json.return_value = {
+        "current": {"temperature_2m": 68.4, "weather_code": 1},
+        "daily": {
+            "temperature_2m_max": [75.2],
+            "temperature_2m_min": [52.1],
+            "precipitation_probability_max": [30],
+        },
+    }
+    mock_http.get.return_value = fake_weather
+
+    res = router.route("good morning")
+    assert res.handled is True
+    assert res.skill == "daily_brief"
+    assert "Tallahassee" in res.reply
+    assert "68 degrees" in res.reply
+    assert "high of 75 and a low of 52" in res.reply
+    assert "30 percent chance of rain" in res.reply
+    assert "pay electricity bill" in res.reply
+    assert "post TikTok" in res.reply
 
 
 def test_music_skill(router_setup) -> None:

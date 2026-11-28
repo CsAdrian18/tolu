@@ -1,11 +1,10 @@
-"""Wake word detection for 'hey Tolu' using openWakeWord with built-in placeholder fallback."""
+"""Wake word detection for 'hey Tolu' using openWakeWord with startup diagnostics and adjustable detection threshold."""
 
 from __future__ import annotations
 
 import logging
 import struct
 import time
-from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from tolu.config import ToluConfig
@@ -17,8 +16,8 @@ class WakeWordDetector:
     """Detects 'hey Tolu' using openWakeWord.
 
     Automatically uses the custom trained model (`models/hey_tolu.onnx`) when present,
-    or falls back to the configured built-in openWakeWord placeholder model
-    (e.g. `hey_jarvis`) until the custom model is trained.
+    or falls back to the configured built-in openWakeWord placeholder model (`hey_jarvis`)
+    and logs a clear notice at startup explaining which wake word is active.
     """
 
     def __init__(
@@ -31,28 +30,47 @@ class WakeWordDetector:
         self._ww_cfg = config.wake_word
         self._clock = clock
         self._sensitivity = self._ww_cfg.sensitivity
+        self._explicit_threshold: Optional[float] = self._ww_cfg.detection_threshold
         self._last_trigger_time: float = -999.0
 
-        custom_path = config.resolve_path(self._ww_cfg.custom_model_path)
-        self._using_custom_model = custom_path.is_file()
+        self._custom_path = config.resolve_path(self._ww_cfg.custom_model_path)
+        self._using_custom_model = self._custom_path.is_file()
         if self._using_custom_model:
-            self._active_model_name = custom_path.stem
-            self._model_spec = str(custom_path)
-            logger.info("Loaded custom 'hey Tolu' wake word model: %s", custom_path)
+            self._active_model_name = self._custom_path.stem
+            self._model_spec = str(self._custom_path)
         else:
             self._active_model_name = self._ww_cfg.placeholder_model
             self._model_spec = self._ww_cfg.placeholder_model
-            logger.info(
-                "Custom wake word model not found at %s; using built-in placeholder '%s'",
-                custom_path,
-                self._active_model_name,
-            )
 
         self._oww_model = oww_model
+        self.log_startup_status()
+
+    def get_startup_status_message(self) -> str:
+        """Return a clear, plain-English diagnostic string explaining which wake word model is loaded."""
+        if self._using_custom_model:
+            return (
+                f"[WAKE WORD] Loaded CUSTOM wake model: '{self._active_model_name}' "
+                f"from {self._custom_path} (say '{self.active_wake_phrase}', threshold={self.threshold:.2f})."
+            )
+        return (
+            f"[WAKE WORD] Custom model '{self._ww_cfg.custom_model_path}' does NOT exist yet — "
+            f"'hey Tolu' still needs training in Google Colab. "
+            f"Loaded PLACEHOLDER model '{self._active_model_name}' instead "
+            f"(say '{self.active_wake_phrase}' or press SPACEBAR, threshold={self.threshold:.2f})."
+        )
+
+    def log_startup_status(self) -> str:
+        """Log and return the wake word startup diagnostic banner."""
+        msg = self.get_startup_status_message()
+        if self._using_custom_model:
+            logger.info("%s", msg)
+        else:
+            logger.warning("%s", msg)
+        return msg
 
     @property
     def using_custom_model(self) -> bool:
-        """True if the custom hey_tolu model file exists and is active."""
+        """True if the custom hey_tolu.onnx model file exists and is active."""
         return self._using_custom_model
 
     @property
@@ -74,13 +92,25 @@ class WakeWordDetector:
 
     @property
     def threshold(self) -> float:
-        """Current score threshold in [0.01, 0.99] derived from sensitivity."""
+        """Current score detection threshold in [0.01, 0.99]."""
+        if self._explicit_threshold is not None:
+            return round(max(0.01, min(0.99, float(self._explicit_threshold))), 4)
         return round(max(0.01, min(0.99, 1.0 - self._sensitivity)), 4)
+
+    def set_threshold(self, detection_threshold: float) -> None:
+        """Directly set the openWakeWord score threshold (0.01 = most sensitive, 0.99 = strictest)."""
+        val = max(0.01, min(0.99, float(detection_threshold)))
+        self._explicit_threshold = val
+        self._ww_cfg.detection_threshold = val
+        self._sensitivity = round(1.0 - val, 4)
+        self._ww_cfg.sensitivity = self._sensitivity
 
     def set_sensitivity(self, sensitivity: float) -> None:
         """Dynamically adjust wake word sensitivity (0.01 = strictest, 0.99 = most sensitive)."""
         self._sensitivity = max(0.01, min(0.99, float(sensitivity)))
         self._ww_cfg.sensitivity = self._sensitivity
+        self._explicit_threshold = round(1.0 - self._sensitivity, 4)
+        self._ww_cfg.detection_threshold = self._explicit_threshold
 
     def _ensure_model(self) -> Any:
         if self._oww_model is not None:
@@ -90,7 +120,7 @@ class WakeWordDetector:
             from openwakeword.model import Model as OWWModel  # type: ignore[import-untyped]
         except ImportError as exc:
             raise RuntimeError(
-                "openwakeword is not installed. Run `pip install openwakeword` on the Raspberry Pi."
+                "openwakeword is not installed. Run `pip install openwakeword`."
             ) from exc
 
         try:
@@ -99,7 +129,6 @@ class WakeWordDetector:
                 inference_framework=self._ww_cfg.inference_framework,
             )
         except TypeError:
-            # Older openwakeword releases use wakeword_model_paths
             self._oww_model = OWWModel(
                 wakeword_model_paths=[self._model_spec],
             )
@@ -120,7 +149,6 @@ class WakeWordDetector:
 
         model = self._ensure_model()
 
-        # Convert raw int16 bytes to numpy int16 array if numpy is available, else list of ints
         try:
             import numpy as np  # type: ignore[import-untyped]
 
@@ -133,7 +161,6 @@ class WakeWordDetector:
         if not scores:
             return False, 0.0
 
-        # Check matching model key or take highest score among configured models
         best_score = max(float(v) for v in scores.values())
         now = self._clock()
         if best_score >= self.threshold and (now - self._last_trigger_time) >= self._ww_cfg.cooldown_sec:

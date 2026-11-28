@@ -38,7 +38,7 @@ def strip_thinking_blocks(text: str) -> str:
 
 
 def clean_for_speech(text: str, strip_thinking: bool = True) -> str:
-    """Strip thinking tags, markdown formatting, and collapse whitespace so TTS reads clean spoken sentences."""
+    """Strip thinking tags, markdown formatting, exclamation marks, and collapse whitespace."""
     if not text:
         return ""
     cleaned = strip_thinking_blocks(text) if strip_thinking else text
@@ -46,6 +46,11 @@ def clean_for_speech(text: str, strip_thinking: bool = True) -> str:
     cleaned = re.sub(r"```[a-zA-Z0-9_-]*", " ", cleaned)
     cleaned = re.sub(r"(?m)^\s*#{1,6}\s*", "", cleaned)
     cleaned = re.sub(r"[*_`#~]+", "", cleaned)
+    # Remove robotic vocal interjections ("mm", "mmh", "hmm", "ooh") at the start of sentences
+    cleaned = re.sub(r"(?i)^\s*(?:mm+h?|hm+|ooh|aah)[,.\s]+", "", cleaned)
+    # Replace exclamation points with periods for a calm, natural spoken tone
+    cleaned = re.sub(r"!+", ".", cleaned)
+    cleaned = re.sub(r"\.\.+", ".", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
     return cleaned.strip()
 

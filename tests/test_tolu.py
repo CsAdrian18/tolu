@@ -55,6 +55,15 @@ def test_load_config_and_palette() -> None:
     assert cfg.assistant.memory_turns == 6
     assert cfg.wake_word.phrase == "hey Tolu"
     assert cfg.wake_word.placeholder_model == "hey_jarvis"
+    assert cfg.wake_word.detection_threshold == pytest.approx(0.45)
+    assert cfg.assistant.thinking_ack_delay_sec == pytest.approx(2.5)
+    assert cfg.assistant.thinking_ack_phrases == [
+        "One sec.",
+        "Let me think.",
+        "Good question.",
+        "Okay, give me a second.",
+    ]
+    assert cfg.router.weather.city == "Tallahassee"
     assert cfg.audio.vad_silence_duration_sec == pytest.approx(1.5)
     assert cfg.stt.model_size == "tiny.en"
     assert cfg.stt.compute_type == "int8"
@@ -86,7 +95,7 @@ def test_wake_word_placeholder_fallback_and_custom_switch(tmp_path: Path) -> Non
     cfg = ToluConfig(base_dir=tmp_path)
     cfg.wake_word.custom_model_path = "models/hey_tolu.onnx"
     cfg.wake_word.placeholder_model = "hey_jarvis"
-    cfg.wake_word.sensitivity = 0.60  # threshold = 0.40
+    cfg.wake_word.detection_threshold = 0.40
 
     mock_oww = MagicMock()
     mock_oww.predict.return_value = {"hey_jarvis": 0.45}
@@ -97,6 +106,7 @@ def test_wake_word_placeholder_fallback_and_custom_switch(tmp_path: Path) -> Non
     assert detector.active_model_name == "hey_jarvis"
     assert detector.active_wake_phrase == "hey jarvis"
     assert detector.threshold == pytest.approx(0.40)
+    assert "does NOT exist yet" in detector.get_startup_status_message()
 
     frame = _make_pcm_frame(1000)
     triggered, score = detector.process_frame(frame)
@@ -224,7 +234,7 @@ def test_ollama_brain_hot_reload_memory_and_tinyllama_fallback(tmp_path: Path) -
     brain.persistent_memory.remember("my favorite coffee is an iced cortado")
 
     r1 = brain.chat("Hello Tolu")
-    assert r1 == "Reply 1!"
+    assert r1 == "Reply 1."
     assert captured_payloads[0]["model"] == "llama3.2:1b"
     assert "You are Tolu v1 (she/her), warm and confident." in captured_payloads[0]["messages"][0]["content"]
     assert "iced cortado" in captured_payloads[0]["messages"][0]["content"]
@@ -233,7 +243,7 @@ def test_ollama_brain_hot_reload_memory_and_tinyllama_fallback(tmp_path: Path) -
     # Test automatic fallback to tinyllama when primary model fails
     cfg.llm.model = "fail_primary"
     r_fb = brain.chat("Are you still there?")
-    assert r_fb == "Reply 2!"
+    assert r_fb == "Reply 2."
     assert brain.used_fallback_last_turn is True
     assert captured_payloads[1]["model"] == "tinyllama"
 
@@ -314,14 +324,30 @@ def test_piper_tts_sentence_streaming_and_envelope_playback() -> None:
     assert len(levels) >= 1
 
 
-def test_memory_monitor_and_diagnostics() -> None:
-    """Verify RAM memory reporter and `tolu --check` diagnostics."""
+def test_memory_monitor_and_diagnostics(tmp_path: Path) -> None:
+    """Verify RAM memory reporter, thinking filler non-repetition, and `tolu --check` diagnostics."""
     stats = get_memory_stats()
     assert stats.system_total_mb >= 0.0
     report = format_memory_report()
     assert "[RAM] Tolu RSS:" in report
 
     cfg = load_config(CONFIG_PATH)
+    cfg.base_dir = tmp_path
+    mock_tts = MagicMock(spec=PiperTTS)
+    mock_tts.synthesize.return_value = b"RIFF_FAKE_FILLER"
+    assistant = ToluAssistant(config=cfg, tts=mock_tts)
+    n_cached = assistant.pregenerate_thinking_fillers()
+    assert n_cached == 4
+
+    # Verify pick_thinking_filler never picks the same phrase twice in a row across 30 draws
+    prev = None
+    for _ in range(30):
+        chosen, wav = assistant.pick_thinking_filler()
+        assert chosen in cfg.assistant.thinking_ack_phrases
+        assert chosen != prev
+        assert wav == b"RIFF_FAKE_FILLER"
+        prev = chosen
+
     items = collect_diagnostics(cfg)
     names = {i.name for i in items}
     assert "Microphone" in names

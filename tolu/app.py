@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import logging
+import random
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from tolu.audio import (
     AudioRecorderVAD,
@@ -51,7 +52,10 @@ class ToluAssistant:
         chime_player: Callable[[bytes], None] = play_wav_bytes,
     ) -> None:
         self.config = config
-        self.storage = storage or ToluStorage(config.resolve_path(config.router.db_path))
+        self.storage = storage or ToluStorage(
+            config.resolve_path(config.router.db_path),
+            todo_path=config.resolve_path(config.router.todo_file),
+        )
         self.persistent_memory = PersistentMemory(config.resolve_path(config.assistant.memory_file))
         self.lights = light_controller or HubspaceLightController(config)
         self.wake_word = wake_word or WakeWordDetector(config)
@@ -86,6 +90,8 @@ class ToluAssistant:
         self._state_history: List[ToluState] = [ToluState.IDLE]
         self._last_timings_ms: Dict[str, float] = {}
         self._startup_memory_report: str = ""
+        self._thinking_filler_cache: Dict[str, bytes] = {}
+        self._last_filler_phrase: Optional[str] = None
 
     @property
     def state_history(self) -> List[ToluState]:
@@ -99,16 +105,55 @@ class ToluAssistant:
     def startup_memory_report(self) -> str:
         return self._startup_memory_report
 
+    @property
+    def thinking_filler_cache(self) -> Dict[str, bytes]:
+        return dict(self._thinking_filler_cache)
+
+    def pregenerate_thinking_fillers(self) -> int:
+        """Pre-synthesize the 4 short thinking filler clips in the active voice so they play instantly."""
+        phrases = list(self.config.assistant.thinking_ack_phrases or [])
+        count = 0
+        for phrase in phrases:
+            clean = (phrase or "").strip()
+            if not clean or clean in self._thinking_filler_cache:
+                continue
+            try:
+                wav_bytes = self.tts.synthesize(clean)
+                if wav_bytes:
+                    self._thinking_filler_cache[clean] = wav_bytes
+                    count += 1
+            except Exception as exc:
+                logger.debug("Could not pre-generate filler '%s': %s", clean, exc)
+        return count
+
+    def pick_thinking_filler(self) -> Tuple[str, bytes]:
+        """Pick one random natural filler phrase, never repeating the same one twice in a row."""
+        phrases = [p.strip() for p in (self.config.assistant.thinking_ack_phrases or []) if p.strip()]
+        if not phrases:
+            phrases = ["One sec.", "Let me think.", "Good question.", "Okay, give me a second."]
+        candidates = [p for p in phrases if p != self._last_filler_phrase] or phrases
+        chosen = random.choice(candidates)
+        self._last_filler_phrase = chosen
+        wav_bytes = self._thinking_filler_cache.get(chosen, b"")
+        return chosen, wav_bytes
+
     def preload_models(self) -> str:
-        """Preload STT, TTS, and warm up Ollama once at startup, then report RAM usage."""
+        """Preload STT, TTS, pre-generate thinking filler clips, warm up Ollama, and report RAM usage."""
         t0 = time.perf_counter()
-        logger.info("Preloading local models once at startup (STT, Piper TTS, Ollama warm-up)...")
+        logger.info("Preloading local models once at startup (STT, TTS, thinking fillers, Ollama warm-up)...")
+        self.wake_word.log_startup_status()
         self.stt.preload()
         self.tts.preload()
+        n_fillers = self.pregenerate_thinking_fillers()
         self.brain.preload()
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         self._startup_memory_report = format_memory_report()
-        logger.info("Model preloading complete in %.0f ms. %s", elapsed_ms, self._startup_memory_report)
+        logger.info(
+            "Model preloading complete in %.0f ms (%d filler clips cached). %s",
+            elapsed_ms,
+            n_fillers,
+            self._startup_memory_report,
+        )
         return self._startup_memory_report
 
     def _play_music_file(self, track_path: Path) -> None:
@@ -245,7 +290,7 @@ class ToluAssistant:
             )
             return reply_text
 
-        # 2. Fall back to Local Ollama LLM (with >2s thinking acknowledgment & sentence streaming)
+        # 2. Fall back to Local Ollama LLM (with >2.5s pre-generated thinking filler & sentence streaming)
         t_llm0 = time.perf_counter()
         first_audio_ms: Optional[float] = None
         spoken_sentences: List[str] = []
@@ -259,9 +304,24 @@ class ToluAssistant:
         ):
             def _play_thinking_ack() -> None:
                 if not first_sentence_arrived.is_set():
-                    ack_phrase = self.config.assistant.thinking_ack_phrase
-                    logger.info("[ACK] Reply taking > %.1fs; speaking '%s'", self.config.assistant.thinking_ack_delay_sec, ack_phrase)
-                    self._speak_safe(ack_phrase)
+                    ack_phrase, cached_wav = self.pick_thinking_filler()
+                    logger.info(
+                        "[FILLER] Reply taking > %.1fs; playing pre-generated filler '%s'",
+                        self.config.assistant.thinking_ack_delay_sec,
+                        ack_phrase,
+                    )
+                    if cached_wav:
+                        try:
+                            play_wav_bytes(
+                                cached_wav,
+                                on_level=self.ui.update_level,
+                                output_device=self.config.audio.output_device,
+                                volume=self.tts.volume,
+                            )
+                        except Exception as exc:
+                            logger.debug("Pre-generated filler playback error: %s", exc)
+                    else:
+                        self._speak_safe(ack_phrase)
 
             ack_timer = threading.Timer(self.config.assistant.thinking_ack_delay_sec, _play_thinking_ack)
             ack_timer.daemon = True

@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Pattern, Tuple
 import httpx
 
 from tolu.config import ToluConfig
+from tolu.daily_brief import DailyBriefBuilder
 from tolu.smart_light import COLOR_RGB_MAP, COLOR_TEMP_MAP, HubspaceLightController
 from tolu.storage import PersistentMemory, ToluStorage
 
@@ -152,13 +153,22 @@ class FastIntentRouter:
         on_play_music: Optional[Callable[[Path], None]] = None,
     ) -> None:
         self.config = config
-        self.storage = storage or ToluStorage(config.resolve_path(config.router.db_path))
+        self.storage = storage or ToluStorage(
+            config.resolve_path(config.router.db_path),
+            todo_path=config.resolve_path(config.router.todo_file),
+        )
         self.memory = persistent_memory or PersistentMemory(
             config.resolve_path(config.assistant.memory_file)
         )
         self.lights = light_controller or HubspaceLightController(config)
         self._http = http_client or httpx.Client(timeout=config.router.weather.timeout_sec)
         self._now_fn = now_fn
+        self.daily_brief = DailyBriefBuilder(
+            config=config,
+            todo_store=self.storage.todo_json,
+            http_client=self._http,
+            now_fn=self._now_fn,
+        )
         self._on_volume_change = on_volume_change
         self._on_stop_audio = on_stop_audio
         self._on_play_music = on_play_music
@@ -205,6 +215,11 @@ class FastIntentRouter:
 
         # 1. Stop / Pause / Volume Control
         res = self._try_volume_or_stop(text)
+        if res.handled:
+            return res
+
+        # 1.5. Daily Brief ("good morning", "daily brief", "morning brief")
+        res = self._try_daily_brief(text)
         if res.handled:
             return res
 
@@ -262,6 +277,23 @@ class FastIntentRouter:
         if res.handled:
             return res
 
+        return RouterResult(handled=False)
+
+    # -------------------------------------------------------------------------
+    # Skill: Daily Brief ("good morning", "daily brief")
+    # -------------------------------------------------------------------------
+    def _try_daily_brief(self, text: str) -> RouterResult:
+        low = text.lower().strip(" .!?")
+        if re.search(
+            r"\b(good\s+morning|daily\s+brief(?:ing)?|morning\s+brief(?:ing)?|give\s+me\s+(?:my\s+|the\s+)?brief(?:ing)?)\b",
+            low,
+        ):
+            brief_text = self.daily_brief.build_brief()
+            return RouterResult(
+                handled=True,
+                skill="daily_brief",
+                reply=brief_text,
+            )
         return RouterResult(handled=False)
 
     # -------------------------------------------------------------------------
@@ -608,7 +640,7 @@ class FastIntentRouter:
             return RouterResult(
                 handled=True,
                 skill="memory",
-                reply=f"Ooh, got it Adrian! I'll remember that {fact_text}.",
+                reply=f"Got it. I'll remember that {fact_text}.",
                 mood="happy",
                 data={"memory": entry},
             )
@@ -708,8 +740,30 @@ class FastIntentRouter:
         return RouterResult(handled=False)
 
     # -------------------------------------------------------------------------
-    # Skill: Notes / To-Do List (SQLite)
+    # Skill: Notes / To-Do List (data/todo.json with optional due dates)
     # -------------------------------------------------------------------------
+    def _parse_relative_due_date(self, token: str) -> Optional[Tuple[str, str]]:
+        """Parse 'today', 'tomorrow', 'yesterday', weekday name, or 'YYYY-MM-DD' into (iso_date, spoken_label)."""
+        raw = token.strip(" .!?").lower()
+        today = self._now_fn().date()
+        if raw == "today":
+            return today.isoformat(), "today"
+        if raw == "tomorrow":
+            return (today + dt.timedelta(days=1)).isoformat(), "tomorrow"
+        if raw == "yesterday":
+            return (today - dt.timedelta(days=1)).isoformat(), "yesterday"
+        weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+        if raw in weekdays:
+            target_idx = weekdays.index(raw)
+            days_ahead = (target_idx - today.weekday()) % 7
+            if days_ahead == 0:
+                days_ahead = 7
+            target_date = today + dt.timedelta(days=days_ahead)
+            return target_date.isoformat(), raw.capitalize()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+            return raw, raw
+        return None
+
     def _try_todo_list(self, text: str) -> RouterResult:
         clean = text.strip(" .!?")
         low = clean.lower()
@@ -726,18 +780,34 @@ class FastIntentRouter:
                 return RouterResult(
                     handled=True,
                     skill="todo",
-                    reply="Your list is currently empty.",
+                    reply="Your to-do list is empty.",
                     data={"todos": []},
                 )
-            names = [t["item"] for t in todos]
-            if len(names) == 1:
-                joined = names[0]
+            today_iso = self._now_fn().date().isoformat()
+            tomorrow_iso = (self._now_fn().date() + dt.timedelta(days=1)).isoformat()
+            descriptions = []
+            for t in todos:
+                item_str = str(t["item"])
+                due = t.get("due_date")
+                if due == today_iso:
+                    descriptions.append(f"{item_str} due today")
+                elif due == tomorrow_iso:
+                    descriptions.append(f"{item_str} for tomorrow")
+                elif due and str(due) < today_iso:
+                    descriptions.append(f"{item_str} which is overdue")
+                elif due:
+                    descriptions.append(f"{item_str} due {due}")
+                else:
+                    descriptions.append(item_str)
+
+            if len(descriptions) == 1:
+                joined = descriptions[0]
             else:
-                joined = ", ".join(names[:-1]) + f", and {names[-1]}"
+                joined = ", ".join(descriptions[:-1]) + f", and {descriptions[-1]}"
             return RouterResult(
                 handled=True,
                 skill="todo",
-                reply=f"You have {len(names)} item" + ("s" if len(names) != 1 else "") + f" on your list: {joined}.",
+                reply=f"You have {len(descriptions)} item" + ("s" if len(descriptions) != 1 else "") + f" on your list: {joined}.",
                 data={"todos": todos},
             )
 
@@ -747,6 +817,29 @@ class FastIntentRouter:
                 handled=True,
                 skill="todo",
                 reply=f"Cleared {count} item" + ("s" if count != 1 else "") + " from your list.",
+            )
+
+        # Mark task done: "mark post TikTok done", "mark post TikTok as done", "complete post TikTok"
+        m_done = re.search(
+            r"\b(?:mark|set|check\s+off|complete)\s+(.+?)\s+(?:as\s+)?(?:done|complete|completed|finished)\b",
+            clean,
+            re.IGNORECASE,
+        )
+        if m_done:
+            query = m_done.group(1).strip()
+            done_task = self.storage.todo_json.mark_done(query)
+            if done_task is not None:
+                return RouterResult(
+                    handled=True,
+                    skill="todo",
+                    reply=f"Marked {done_task['item']} done.",
+                    mood="happy",
+                    data={"todo": done_task},
+                )
+            return RouterResult(
+                handled=True,
+                skill="todo",
+                reply=f"I couldn't find {query} on your to-do list.",
             )
 
         m_rem = re.search(
@@ -761,20 +854,35 @@ class FastIntentRouter:
                 return RouterResult(handled=True, skill="todo", reply=f"Removed {item} from your list.")
             return RouterResult(handled=True, skill="todo", reply=f"I couldn't find {item} on your list.")
 
+        # Add item to list with optional due date:
+        # "add post TikTok to my to-do list for tomorrow"
         m_add = re.search(
-            r"\b(?:add|put)\s+(.+?)\s+(?:to|on|in)\s+my\s+(?:to-?do\s+|shopping\s+|grocery\s+)?(?:list|notes)\b",
+            r"\b(?:add|put)\s+(.+?)\s+(?:to|on|in)\s+my\s+(?:to-?do\s+|shopping\s+|grocery\s+)?(?:list|notes)"
+            r"(?:\s+(?:for|due|by|on)\s+([a-zA-Z0-9_-]+))?$",
             clean,
             re.IGNORECASE,
         )
         if not m_add:
-            m_add = re.search(r"\b(?:take\s+a\s+note|note\s+to\s+self)[:\s]+(.+)$", clean, re.IGNORECASE)
+            m_add = re.search(
+                r"\b(?:take\s+a\s+note|note\s+to\s+self)[:\s]+(.+?)(?:\s+(?:for|due|by)\s+([a-zA-Z0-9_-]+))?$",
+                clean,
+                re.IGNORECASE,
+            )
         if m_add:
             item = m_add.group(1).strip()
-            todo = self.storage.add_todo(item)
+            due_token = m_add.group(2)
+            due_iso: Optional[str] = None
+            due_label = ""
+            if due_token:
+                parsed = self._parse_relative_due_date(due_token)
+                if parsed is not None:
+                    due_iso, due_label = parsed
+            todo = self.storage.add_todo(item, due_date=due_iso)
+            suffix = f" for {due_label}" if due_label else ""
             return RouterResult(
                 handled=True,
                 skill="todo",
-                reply=f"Added {item} to your list.",
+                reply=f"Added {item} to your list{suffix}.",
                 mood="happy",
                 data={"todo": todo},
             )
