@@ -290,6 +290,20 @@ def test_help_and_custom_skill_registration(router_setup) -> None:
     assert r_help.skill == "help"
     assert "Hubspace lights" in r_help.reply
 
+    # Persistent facts memory skill (data/memory.json)
+    r_mem_add = router.route("Hey Tolu, remember that my favorite drink is an iced cortado")
+    assert r_mem_add.handled is True
+    assert r_mem_add.skill == "memory"
+    assert "iced cortado" in r_mem_add.reply
+
+    r_mem_list = router.route("what do you remember about me?")
+    assert r_mem_list.handled is True
+    assert "iced cortado" in r_mem_list.reply
+
+    r_mem_forget = router.route("forget that my favorite drink is an iced cortado")
+    assert r_mem_forget.handled is True
+    assert len(router.memory.list_facts()) == 0
+
     router.register_skill(
         "coin_flip",
         r"\bflip\s+a\s+coin\b",

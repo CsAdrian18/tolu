@@ -1,12 +1,100 @@
-"""Local SQLite storage for Tolu's reminders, notes/to-do list, and active timers."""
+"""Local SQLite storage (timers, reminders, to-dos) and local JSON persistent memory (`data/memory.json`)."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+
+
+class PersistentMemory:
+    """Thread-safe persistent fact memory stored locally in `data/memory.json` (never synced)."""
+
+    def __init__(
+        self,
+        memory_path: str | Path = "data/memory.json",
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._path = Path(memory_path)
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._clock = clock
+        self._lock = threading.RLock()
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def _read_data(self) -> List[Dict[str, Any]]:
+        if not self._path.is_file():
+            return []
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("facts"), list):
+                return list(raw["facts"])
+            if isinstance(raw, list):
+                return list(raw)
+        except Exception:
+            pass
+        return []
+
+    def _write_data(self, facts: List[Dict[str, Any]]) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"facts": facts, "updated_at": self._clock()}
+        self._path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    def remember(self, fact: str) -> Dict[str, Any]:
+        """Store a personal fact in `data/memory.json` (deduplicating case-insensitively)."""
+        clean = fact.strip(" .!?")
+        with self._lock:
+            facts = self._read_data()
+            for existing in facts:
+                if str(existing.get("fact", "")).lower() == clean.lower():
+                    return existing
+            next_id = max((int(f.get("id", 0)) for f in facts), default=0) + 1
+            entry = {
+                "id": next_id,
+                "fact": clean,
+                "created_at": self._clock(),
+            }
+            facts.append(entry)
+            self._write_data(facts)
+            return entry
+
+    def list_facts(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return self._read_data()
+
+    def forget(self, query: str) -> bool:
+        q = query.strip().lower()
+        if not q:
+            return False
+        with self._lock:
+            facts = self._read_data()
+            remaining = [f for f in facts if q not in str(f.get("fact", "")).lower()]
+            if len(remaining) == len(facts):
+                return False
+            self._write_data(remaining)
+            return True
+
+    def clear(self) -> int:
+        with self._lock:
+            facts = self._read_data()
+            count = len(facts)
+            self._write_data([])
+            return count
+
+    def format_for_prompt(self, user_name: str = "Adrian") -> str:
+        """Format remembered facts for injection into Tolu's LLM system prompt."""
+        facts = self.list_facts()
+        if not facts:
+            return ""
+        lines = [f"- {f['fact']}" for f in facts if f.get("fact")]
+        if not lines:
+            return ""
+        return f"\n\nThings you remember about {user_name} (use naturally when relevant):\n" + "\n".join(lines)
 
 
 class ToluStorage:

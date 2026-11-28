@@ -1,26 +1,31 @@
 # ==============================================================================
-# Tolu — Local AI Voice Companion Configuration (Raspberry Pi 4 4GB & Windows)
+# Tolu — Local AI Voice Companion Configuration (Windows & Raspberry Pi 4 4GB)
 # Everything runs 100% locally on your home network with no cloud LLM required.
 # ==============================================================================
 
 assistant:
   name: "Tolu"
   pronouns: "she/her"
+  user_name: "Adrian"
   system_prompt_file: "prompts/tolu_system_prompt.txt"
-  memory_turns: 6            # Keep session memory trimmed to the last 6 exchanges
-  preload_models: true       # Load models once at startup and report RAM usage
+  memory_file: "data/memory.json"      # Persistent local facts ("remember that...")
+  memory_turns: 6                      # Session short-term history (last 6 exchanges)
+  preload_models: true                 # Load models once at startup and report RAM usage
+  thinking_ack_enabled: true           # Speak a quick acknowledgment if LLM takes > 2s
+  thinking_ack_delay_sec: 2.0
+  thinking_ack_phrase: "Mm, let me think."
   fallback_error_reply: "Sorry, I didn't catch that."
 
 wake_word:
   phrase: "hey Tolu"
-  # Path to your custom openWakeWord model trained via scripts/train_wake_word.py.
-  # Until this file exists, Tolu uses placeholder_model ("hey_jarvis").
+  # Path to your custom openWakeWord model trained via Google Colab / scripts/train_wake_word.py.
+  # Auto-used when present; falls back to placeholder_model ("hey_jarvis") otherwise.
   custom_model_path: "models/hey_tolu.onnx"
   placeholder_model: "hey_jarvis"
   sensitivity: 0.55
   inference_framework: "onnx"
   cooldown_sec: 1.2
-  push_to_talk_spacebar: true  # Backup push-to-talk key (SPACEBAR)
+  push_to_talk_spacebar: true          # Backup push-to-talk key (SPACEBAR)
 
 audio:
   sample_rate: 16000
@@ -34,14 +39,12 @@ audio:
   use_silero_vad: true
   silero_threshold: 0.50
   vad_speech_rms_threshold: 220.0
-  # Stop recording after ~1.5 seconds of silence
-  vad_silence_duration_sec: 1.5
+  vad_silence_duration_sec: 1.5        # Stop recording after ~1.5 seconds of silence
   vad_min_speech_sec: 0.24
   vad_max_record_sec: 12.0
 
 stt:
   engine: "faster-whisper"
-  # Lightweight int8 model sized for a 4GB Raspberry Pi 4
   model_size: "tiny.en"
   device: "cpu"
   compute_type: "int8"
@@ -60,7 +63,7 @@ router:
   music_dir: "music"
   smart_light:
     enabled: true
-    provider: "hubspace"     # Uses aioafero; credentials live ONLY in .env
+    provider: "hubspace"               # Uses aioafero; credentials live ONLY in .env
     default_light_name: null
     timeout_sec: 6.0
   weather:
@@ -72,18 +75,16 @@ router:
 
 llm:
   provider: "ollama"
-  # Local Ollama on the Pi by default; change to e.g. "http://remote-host:11434" later
   host: "http://localhost:11434"
-  # Default fast model for 4GB Raspberry Pi 4; tinyllama kept as automatic fallback
   model: "llama3.2:1b"
   fallback_host: "http://localhost:11434"
   fallback_model: "tinyllama"
   temperature: 0.65
-  max_tokens: 90             # Short replies so Tolu responds fast
+  max_tokens: 90
   timeout_sec: 20.0
   stream: true
   keep_alive: "30m"
-  disable_thinking: true     # Strip/disable <think> blocks if using reasoning models
+  disable_thinking: true
   cloud_fallback:
     enabled: false
     endpoint: ""
@@ -92,8 +93,18 @@ llm:
     timeout_sec: 4.0
 
 tts:
-  engine: "piper"
-  # Natural female English voice (options: "en_US-amy-medium" or "en_US-lessac-medium")
+  # Engine options: "kokoro" (kokoro-82M, natural human voice, default on PC) or "piper" (fast, Pi 4 default)
+  # If "kokoro" is selected but Kokoro model files are absent (or on a 4GB Pi 4 when auto_piper_on_pi=true),
+  # Tolu automatically falls back to Piper.
+  engine: "kokoro"
+  auto_piper_on_pi: true
+  # Kokoro-82M settings (natural female voices: "af_heart", "af_bella", "af_nicole")
+  kokoro_voice: "af_heart"
+  kokoro_model_path: "models/kokoro/kokoro-v1.0.int8.onnx"
+  kokoro_voices_path: "models/kokoro/voices-v1.0.bin"
+  kokoro_speed: 1.0
+  kokoro_lang: "en-us"
+  # Piper TTS fallback / Raspberry Pi 4 default settings
   voice: "en_US-amy-medium"
   model_path: "models/piper/en_US-amy-medium.onnx"
   config_path: "models/piper/en_US-amy-medium.onnx.json"
@@ -102,7 +113,7 @@ tts:
   length_scale: 0.94
   noise_scale: 0.667
   noise_w: 0.8
-  stream_sentences: true     # Start speaking at the first full sentence of the streamed reply
+  stream_sentences: true
 
 ui:
   http_host: "127.0.0.1"
@@ -112,11 +123,11 @@ ui:
   kiosk_mode: true
   colors:
     background: "#0B0C14"
-    idle: "#FF6B8B"          # Soft rose-coral breathing glow
-    listening: "#00F5D4"     # Luminous electric teal
-    thinking: "#A66CFF"      # Modern iris-violet
-    speaking: "#FF8E72"      # Warm coral-peach
-    happy: "#FFD166"         # Radiant golden-rose
-    error: "#FF4D6D"         # Soft crimson-amber alert
+    idle: "#FF6B8B"
+    listening: "#00F5D4"
+    thinking: "#A66CFF"
+    speaking: "#FF8E72"
+    happy: "#FFD166"
+    error: "#FF4D6D"
     accent: "#4CC9F0"
     text: "#F8F9FA"

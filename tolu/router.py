@@ -15,7 +15,7 @@ import httpx
 
 from tolu.config import ToluConfig
 from tolu.smart_light import COLOR_RGB_MAP, COLOR_TEMP_MAP, HubspaceLightController
-from tolu.storage import ToluStorage
+from tolu.storage import PersistentMemory, ToluStorage
 
 _WMO_WEATHER_CODES: Dict[int, str] = {
     0: "clear skies",
@@ -143,6 +143,7 @@ class FastIntentRouter:
         self,
         config: ToluConfig,
         storage: Optional[ToluStorage] = None,
+        persistent_memory: Optional[PersistentMemory] = None,
         light_controller: Optional[HubspaceLightController] = None,
         http_client: Optional[httpx.Client] = None,
         now_fn: Callable[[], dt.datetime] = dt.datetime.now,
@@ -152,6 +153,9 @@ class FastIntentRouter:
     ) -> None:
         self.config = config
         self.storage = storage or ToluStorage(config.resolve_path(config.router.db_path))
+        self.memory = persistent_memory or PersistentMemory(
+            config.resolve_path(config.assistant.memory_file)
+        )
         self.lights = light_controller or HubspaceLightController(config)
         self._http = http_client or httpx.Client(timeout=config.router.weather.timeout_sec)
         self._now_fn = now_fn
@@ -211,6 +215,11 @@ class FastIntentRouter:
 
         # 3. Timers & Alarms
         res = self._try_timers_and_alarms(text)
+        if res.handled:
+            return res
+
+        # 3.5. Persistent Facts Memory ("remember that...", "what do you remember about me")
+        res = self._try_persistent_memory(text)
         if res.handled:
             return res
 
@@ -543,6 +552,68 @@ class FastIntentRouter:
             target += dt.timedelta(days=1)
         display = target.strftime("%I:%M %p").lstrip("0")
         return target, display
+
+    # -------------------------------------------------------------------------
+    # Skill: Persistent Memory (data/memory.json)
+    # -------------------------------------------------------------------------
+    def _try_persistent_memory(self, text: str) -> RouterResult:
+        clean = text.strip(" .!?")
+        low = clean.lower()
+
+        if re.search(
+            r"\b(what\s+do\s+you\s+remember(?:\s+about\s+me)?|what\s+facts\s+do\s+you\s+know(?:\s+about\s+me)?)\b",
+            low,
+        ):
+            facts = self.memory.list_facts()
+            if not facts:
+                return RouterResult(
+                    handled=True,
+                    skill="memory",
+                    reply="You haven't asked me to remember any personal facts yet, Adrian.",
+                    data={"facts": []},
+                )
+            joined = "; ".join(str(f["fact"]) for f in facts)
+            return RouterResult(
+                handled=True,
+                skill="memory",
+                reply=f"Here's what I remember about you, Adrian: {joined}.",
+                mood="happy",
+                data={"facts": facts},
+            )
+
+        m_forget = re.search(r"\bforget\s+that\s+(.+)$", clean, re.IGNORECASE)
+        if m_forget:
+            target = m_forget.group(1).strip()
+            removed = self.memory.forget(target)
+            if removed:
+                return RouterResult(
+                    handled=True,
+                    skill="memory",
+                    reply=f"Got it, Adrian, I forgot that {target}.",
+                )
+            return RouterResult(
+                handled=True,
+                skill="memory",
+                reply=f"I didn't have {target} in my memory.",
+            )
+
+        m_rem = re.search(
+            r"\bremember\s+that\s+(.+)$",
+            clean,
+            re.IGNORECASE,
+        )
+        if m_rem:
+            fact_text = m_rem.group(1).strip()
+            entry = self.memory.remember(fact_text)
+            return RouterResult(
+                handled=True,
+                skill="memory",
+                reply=f"Ooh, got it Adrian! I'll remember that {fact_text}.",
+                mood="happy",
+                data={"memory": entry},
+            )
+
+        return RouterResult(handled=False)
 
     # -------------------------------------------------------------------------
     # Skill: Reminders (SQLite)

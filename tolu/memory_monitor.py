@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -80,7 +79,7 @@ def _get_windows_memory() -> MemoryStats:
                 ("ullAvailPageFile", ctypes.c_ulonglong),
                 ("ullTotalVirtual", ctypes.c_ulonglong),
                 ("ullAvailVirtual", ctypes.c_ulonglong),
-                ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
             ]
 
         mem_status = MEMORYSTATUSEX()
@@ -108,9 +107,17 @@ def _get_windows_memory() -> MemoryStats:
 
         pmc = PROCESS_MEMORY_COUNTERS()
         pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
-        handle = ctypes.windll.kernel32.GetCurrentProcess()  # type: ignore[attr-defined]
-        if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):  # type: ignore[attr-defined]
-            rss_mb = pmc.WorkingSetSize / (1024.0 * 1024.0)
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        handle = k32.GetCurrentProcess()
+        fn = getattr(k32, "K32GetProcessMemoryInfo", None) or getattr(
+            ctypes.windll.psapi, "GetProcessMemoryInfo", None  # type: ignore[attr-defined]
+        )
+        if fn is not None:
+            fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESS_MEMORY_COUNTERS), ctypes.c_ulong]
+            fn.restype = ctypes.c_int
+            if fn(handle, ctypes.byref(pmc), pmc.cb):
+                rss_mb = pmc.WorkingSetSize / (1024.0 * 1024.0)
     except Exception:
         pass
 

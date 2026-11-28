@@ -26,7 +26,7 @@ build/
 # Logs & runtime state
 *.log
 
-# Large AI models (wake word, Piper TTS, faster-whisper cache)
+# Large AI models (wake word, Kokoro TTS, Piper TTS, faster-whisper cache)
 models/
 *.onnx
 *.onnx.json
@@ -34,15 +34,18 @@ models/
 *.pkl
 *.bin
 
-# Audio recordings & samples
+# Generated voice samples & audio recordings
+samples/
 *.wav
 *.mp3
 *.ogg
 *.flac
 music/
 
-# Personal local data (SQLite reminders, notes, timers)
+# Personal local data (persistent memory JSON & SQLite reminders/notes/timers)
 data/
+data/memory.json
+memory.json
 *.db
 *.sqlite
 *.sqlite3

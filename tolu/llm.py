@@ -1,4 +1,4 @@
-"""Local offline LLM conversation brain using Ollama with token/sentence streaming, keep_alive, tinyllama fallback, and thinking-tag stripping."""
+"""Local offline LLM conversation brain using Ollama with token/sentence streaming, persistent facts memory, and tinyllama fallback."""
 
 from __future__ import annotations
 
@@ -13,14 +13,13 @@ from typing import Any, Deque, Dict, Iterator, List, Optional
 import httpx
 
 from tolu.config import ToluConfig
+from tolu.storage import PersistentMemory
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TOLU_PROMPT = (
-    "You are Tolu (she/her), a warm, confident, upbeat, and slightly playful female AI companion "
-    "running 100% locally on a Raspberry Pi with no cloud. Keep your replies concise "
-    "(1 to 2 short, natural spoken sentences unless asked for more). "
-    "Never output markdown, lists, asterisks, or emojis."
+    "You are Tolu (she/her), Adrian's warm, playful, and slightly witty friend who lives right on his local hardware. "
+    "Talk like a real friend with natural contractions, short 1-2 sentence replies, and never say 'As an AI'."
 )
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
@@ -32,7 +31,6 @@ def strip_thinking_blocks(text: str) -> str:
     if not text:
         return ""
     cleaned = _THINK_BLOCK_RE.sub(" ", text)
-    # Also strip any unclosed trailing <think>... block
     if "<think>" in cleaned.lower():
         idx = cleaned.lower().find("<think>")
         cleaned = cleaned[:idx]
@@ -40,7 +38,7 @@ def strip_thinking_blocks(text: str) -> str:
 
 
 def clean_for_speech(text: str, strip_thinking: bool = True) -> str:
-    """Strip thinking tags, markdown formatting, and collapse whitespace so Piper TTS reads clean spoken sentences."""
+    """Strip thinking tags, markdown formatting, and collapse whitespace so TTS reads clean spoken sentences."""
     if not text:
         return ""
     cleaned = strip_thinking_blocks(text) if strip_thinking else text
@@ -53,17 +51,21 @@ def clean_for_speech(text: str, strip_thinking: bool = True) -> str:
 
 
 class OllamaBrain:
-    """Local LLM brain powered by Ollama with streaming sentences, keep_alive, and local tinyllama fallback."""
+    """Local LLM brain powered by Ollama with streaming sentences, persistent facts memory, and tinyllama fallback."""
 
     def __init__(
         self,
         config: ToluConfig,
         http_client: Optional[httpx.Client] = None,
+        persistent_memory: Optional[PersistentMemory] = None,
     ) -> None:
         self._config = config
         self._llm_cfg = config.llm
         self._assistant_cfg = config.assistant
         self._prompt_path: Path = config.resolve_path(self._assistant_cfg.system_prompt_file)
+        self._persistent_memory = persistent_memory or PersistentMemory(
+            config.resolve_path(self._assistant_cfg.memory_file)
+        )
         self._client = http_client or httpx.Client(timeout=self._llm_cfg.timeout_sec)
         self._used_fallback_last_turn: bool = False
 
@@ -75,6 +77,10 @@ class OllamaBrain:
         return self._prompt_path
 
     @property
+    def persistent_memory(self) -> PersistentMemory:
+        return self._persistent_memory
+
+    @property
     def history(self) -> List[Dict[str, str]]:
         return list(self._history)
 
@@ -83,15 +89,18 @@ class OllamaBrain:
         return self._used_fallback_last_turn
 
     def load_system_prompt(self) -> str:
-        """Read Tolu's system prompt from disk so user edits apply immediately."""
+        """Read Tolu's system prompt from disk and append any persistent facts from `data/memory.json`."""
+        base_prompt = DEFAULT_TOLU_PROMPT
         if self._prompt_path.is_file():
             content = self._prompt_path.read_text(encoding="utf-8").strip()
             if content:
-                return content
-        return DEFAULT_TOLU_PROMPT
+                base_prompt = content
+
+        facts_block = self._persistent_memory.format_for_prompt(self._assistant_cfg.user_name)
+        return base_prompt + facts_block
 
     def reset_memory(self) -> None:
-        """Clear short-term conversation memory."""
+        """Clear short-term session conversation memory."""
         self._history.clear()
 
     def preload(self) -> bool:

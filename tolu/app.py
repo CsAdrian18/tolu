@@ -23,7 +23,7 @@ from tolu.memory_monitor import format_memory_report, get_memory_stats
 from tolu.router import FastIntentRouter
 from tolu.server import ToluUIServer
 from tolu.smart_light import HubspaceLightController
-from tolu.storage import ToluStorage
+from tolu.storage import PersistentMemory, ToluStorage
 from tolu.stt import FasterWhisperSTT, normalize_name_aliases
 from tolu.tts import PiperTTS
 from tolu.wake_word import WakeWordDetector
@@ -52,15 +52,17 @@ class ToluAssistant:
     ) -> None:
         self.config = config
         self.storage = storage or ToluStorage(config.resolve_path(config.router.db_path))
+        self.persistent_memory = PersistentMemory(config.resolve_path(config.assistant.memory_file))
         self.lights = light_controller or HubspaceLightController(config)
         self.wake_word = wake_word or WakeWordDetector(config)
         self.recorder = recorder or AudioRecorderVAD(config.audio)
         self.stt = stt or FasterWhisperSTT(config.stt)
-        self.brain = brain or OllamaBrain(config)
+        self.brain = brain or OllamaBrain(config, persistent_memory=self.persistent_memory)
         self.tts = tts or PiperTTS(config)
         self.router = router or FastIntentRouter(
             config=config,
             storage=self.storage,
+            persistent_memory=self.persistent_memory,
             light_controller=self.lights,
             on_volume_change=self.tts.set_volume,
             on_stop_audio=self.tts.stop,
@@ -243,13 +245,39 @@ class ToluAssistant:
             )
             return reply_text
 
-        # 2. Fall back to Local Ollama LLM (with sentence streaming into Piper TTS)
+        # 2. Fall back to Local Ollama LLM (with >2s thinking acknowledgment & sentence streaming)
         t_llm0 = time.perf_counter()
         first_audio_ms: Optional[float] = None
         spoken_sentences: List[str] = []
+        first_sentence_arrived = threading.Event()
+        ack_timer: Optional[threading.Timer] = None
+
+        if (
+            speak_reply
+            and self.config.assistant.thinking_ack_enabled
+            and self.config.assistant.thinking_ack_delay_sec > 0
+        ):
+            def _play_thinking_ack() -> None:
+                if not first_sentence_arrived.is_set():
+                    ack_phrase = self.config.assistant.thinking_ack_phrase
+                    logger.info("[ACK] Reply taking > %.1fs; speaking '%s'", self.config.assistant.thinking_ack_delay_sec, ack_phrase)
+                    self._speak_safe(ack_phrase)
+
+            ack_timer = threading.Timer(self.config.assistant.thinking_ack_delay_sec, _play_thinking_ack)
+            ack_timer.daemon = True
+            ack_timer.start()
 
         try:
-            sentence_iter = self.brain.stream_chat(normalized)
+            raw_sentence_iter = self.brain.stream_chat(normalized)
+
+            def _tracked_sentences() -> Iterable[str]:
+                for s in raw_sentence_iter:
+                    first_sentence_arrived.set()
+                    if ack_timer is not None:
+                        ack_timer.cancel()
+                    yield s
+
+            sentence_iter = _tracked_sentences()
 
             if speak_reply and self.config.tts.stream_sentences:
                 def _on_sentence(sent: str) -> None:
@@ -292,6 +320,9 @@ class ToluAssistant:
                         self._speak_safe(reply_text)
                         first_audio_ms = round((time.perf_counter() - t_tts0) * 1000.0, 1)
         except Exception as llm_exc:
+            first_sentence_arrived.set()
+            if ack_timer is not None:
+                ack_timer.cancel()
             logger.error("LLM error: %s", llm_exc)
             reply_text = self.config.assistant.fallback_error_reply
             self._set_state(

@@ -25,9 +25,14 @@ class ToluState(str, Enum):
 class AssistantConfig:
     name: str = "Tolu"
     pronouns: str = "she/her"
+    user_name: str = "Adrian"
     system_prompt_file: str = "prompts/tolu_system_prompt.txt"
+    memory_file: str = "data/memory.json"
     memory_turns: int = 6
     preload_models: bool = True
+    thinking_ack_enabled: bool = True
+    thinking_ack_delay_sec: float = 2.0
+    thinking_ack_phrase: str = "Mm, let me think."
     fallback_error_reply: str = "Sorry, I didn't catch that."
 
 
@@ -138,11 +143,17 @@ class LLMConfig:
 
 @dataclass
 class TTSConfig:
-    engine: str = "piper"
+    engine: str = "kokoro"
+    auto_piper_on_pi: bool = True
+    kokoro_voice: str = "af_heart"
+    kokoro_model_path: str = "models/kokoro/kokoro-v1.0.int8.onnx"
+    kokoro_voices_path: str = "models/kokoro/voices-v1.0.bin"
+    kokoro_speed: float = 1.0
+    kokoro_lang: str = "en-us"
     voice: str = "en_US-amy-medium"
     model_path: str = "models/piper/en_US-amy-medium.onnx"
     config_path: str = "models/piper/en_US-amy-medium.onnx.json"
-    piper_binary: "str" = "piper"
+    piper_binary: str = "piper"
     speaker_id: int = 0
     length_scale: float = 0.94
     noise_scale: float = 0.667

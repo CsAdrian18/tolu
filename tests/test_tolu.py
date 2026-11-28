@@ -64,6 +64,8 @@ def test_load_config_and_palette() -> None:
     assert cfg.llm.fallback_model == "tinyllama"
     assert cfg.llm.keep_alive == "30m"
     assert cfg.llm.cloud_fallback.enabled is False
+    assert cfg.tts.engine == "kokoro"
+    assert cfg.tts.kokoro_voice == "af_heart"
     assert cfg.tts.voice == "en_US-amy-medium"
     assert cfg.ui.colors.idle == "#FF6B8B"
     assert cfg.ui.colors.listening == "#00F5D4"
@@ -219,11 +221,13 @@ def test_ollama_brain_hot_reload_memory_and_tinyllama_fallback(tmp_path: Path) -
 
     mock_http.post.side_effect = _fake_post
     brain = OllamaBrain(cfg, http_client=mock_http)
+    brain.persistent_memory.remember("my favorite coffee is an iced cortado")
 
     r1 = brain.chat("Hello Tolu")
     assert r1 == "Reply 1!"
     assert captured_payloads[0]["model"] == "llama3.2:1b"
-    assert captured_payloads[0]["messages"][0]["content"] == "You are Tolu v1 (she/her), warm and confident."
+    assert "You are Tolu v1 (she/her), warm and confident." in captured_payloads[0]["messages"][0]["content"]
+    assert "iced cortado" in captured_payloads[0]["messages"][0]["content"]
     assert not brain.used_fallback_last_turn
 
     # Test automatic fallback to tinyllama when primary model fails

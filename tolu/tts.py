@@ -1,12 +1,14 @@
-"""Local offline text-to-speech using Piper TTS with sentence streaming so Tolu starts speaking immediately."""
+"""Local offline text-to-speech supporting both Kokoro-82M (kokoro-onnx) and Piper TTS with sentence streaming."""
 
 from __future__ import annotations
 
 import io
 import logging
 import os
+import platform
 import queue
 import re
+import struct
 import subprocess
 import tempfile
 import threading
@@ -30,23 +32,62 @@ def split_into_sentences(text: str) -> List[str]:
     return parts if parts else [cleaned]
 
 
+def _is_raspberry_pi_arm() -> bool:
+    """Return True when running on an ARM Linux Raspberry Pi."""
+    mach = platform.machine().lower()
+    if not (mach.startswith("aarch64") or mach.startswith("arm")):
+        return False
+    model_file = "/proc/device-tree/model"
+    if os.path.exists(model_file):
+        try:
+            with open(model_file, "r", encoding="utf-8", errors="ignore") as f:
+                return "raspberry pi" in f.read().lower()
+        except Exception:
+            pass
+    return True
+
+
+def float32_audio_to_wav_bytes(samples_f32: Any, sample_rate: int) -> bytes:
+    """Convert a 1D numpy float32 array in [-1.0, 1.0] into 16-bit mono WAV bytes."""
+    import numpy as np  # type: ignore[import-untyped]
+
+    arr = np.asarray(samples_f32, dtype=np.float32).flatten()
+    pcm16 = np.clip(arr * 32767.0, -32768.0, 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate))
+        wf.writeframes(pcm16.tobytes())
+    return buf.getvalue()
+
+
 class PiperTTS:
-    """Offline neural text-to-speech powered by Piper TTS with sentence-level streaming."""
+    """Unified offline neural TTS engine supporting Kokoro-82M (primary) and Piper TTS (fallback / Pi 4 default)."""
 
     def __init__(
         self,
         config: ToluConfig,
         piper_voice: Optional[Any] = None,
+        kokoro_engine: Optional[Any] = None,
     ) -> None:
         self._config = config
         self._tts_cfg = config.tts
         self._piper_voice = piper_voice
+        self._kokoro = kokoro_engine
         self._volume = config.audio.volume
         self._abort_event = threading.Event()
 
     @property
     def volume(self) -> float:
         return self._volume
+
+    @property
+    def active_engine_name(self) -> str:
+        """Return 'kokoro' if Kokoro is active, otherwise 'piper'."""
+        if self._should_use_kokoro() and (self._kokoro is not None or self._kokoro_files_exist()):
+            return "kokoro"
+        return "piper"
 
     def set_volume(self, volume: float) -> float:
         self._volume = max(0.0, min(1.0, float(volume)))
@@ -58,8 +99,53 @@ class PiperTTS:
         self._abort_event.set()
         stop_playback()
 
+    def _kokoro_files_exist(self) -> bool:
+        m_path = self._config.resolve_path(self._tts_cfg.kokoro_model_path)
+        v_path = self._config.resolve_path(self._tts_cfg.kokoro_voices_path)
+        return m_path.is_file() and v_path.is_file()
+
+    def _should_use_kokoro(self) -> bool:
+        if self._piper_voice is not None and self._kokoro is None:
+            # Explicit Piper voice injected (e.g., in unit tests or forced Piper mode)
+            if self._tts_cfg.engine.lower() == "piper" or not self._kokoro_files_exist():
+                return False
+        if self._tts_cfg.engine.lower() != "kokoro":
+            return False
+        if self._tts_cfg.auto_piper_on_pi and _is_raspberry_pi_arm():
+            return False
+        return True
+
     def preload(self) -> bool:
-        """Preload the Piper ONNX voice model into memory at startup."""
+        """Preload the active TTS voice model (Kokoro-82M or Piper) into memory at startup."""
+        if self._should_use_kokoro():
+            if self._preload_kokoro():
+                return True
+            logger.info("Kokoro model unavailable; falling back to Piper TTS.")
+        return self._preload_piper()
+
+    def _preload_kokoro(self) -> bool:
+        if self._kokoro is not None:
+            return True
+        m_path = self._config.resolve_path(self._tts_cfg.kokoro_model_path)
+        v_path = self._config.resolve_path(self._tts_cfg.kokoro_voices_path)
+        if not (m_path.is_file() and v_path.is_file()):
+            return False
+        try:
+            from kokoro_onnx import Kokoro  # type: ignore[import-untyped]
+
+            self._kokoro = Kokoro(str(m_path), str(v_path))
+            logger.info(
+                "Loaded Kokoro-82M TTS (%s, voice='%s')",
+                m_path.name,
+                self._tts_cfg.kokoro_voice,
+            )
+            return True
+        except Exception as exc:
+            logger.warning("Kokoro preload failed (%s); falling back to Piper.", exc)
+            self._kokoro = None
+            return False
+
+    def _preload_piper(self) -> bool:
         model_path = self._config.resolve_path(self._tts_cfg.model_path)
         config_path = self._config.resolve_path(self._tts_cfg.config_path)
         if self._piper_voice is not None:
@@ -73,6 +159,7 @@ class PiperTTS:
                 str(model_path),
                 config_path=str(config_path) if config_path.is_file() else None,
             )
+            logger.info("Loaded Piper TTS voice (%s)", model_path.name)
             return True
         except Exception as exc:
             logger.debug("Piper Python package preload bypassed (%s); will use piper CLI if available.", exc)
@@ -93,16 +180,33 @@ class PiperTTS:
             return None
 
     def synthesize(self, text: str) -> bytes:
-        """Synthesize spoken text to WAV bytes using Piper (`synthesize_wav` in piper-tts >= 1.3, legacy `synthesize`, or CLI binary)."""
+        """Synthesize spoken text to WAV bytes using Kokoro-82M (if enabled/available) or Piper TTS fallback."""
         cleaned = (text or "").strip()
         if not cleaned:
             return b""
 
+        # 1. Try Kokoro-82M if configured and no explicit Piper mock was injected
+        if self._piper_voice is None and self._should_use_kokoro():
+            if self._kokoro is None:
+                self._preload_kokoro()
+            if self._kokoro is not None:
+                try:
+                    samples_f32, sr = self._kokoro.create(
+                        cleaned,
+                        voice=self._tts_cfg.kokoro_voice,
+                        speed=self._tts_cfg.kokoro_speed,
+                        lang=self._tts_cfg.kokoro_lang,
+                    )
+                    return float32_audio_to_wav_bytes(samples_f32, sr)
+                except Exception as exc:
+                    logger.warning("Kokoro synthesis failed (%s); falling back to Piper TTS.", exc)
+
+        # 2. Fallback / Primary Piper TTS synthesis
         model_path = self._config.resolve_path(self._tts_cfg.model_path)
         config_path = self._config.resolve_path(self._tts_cfg.config_path)
 
         if self._piper_voice is None and model_path.is_file():
-            self.preload()
+            self._preload_piper()
 
         if self._piper_voice is not None:
             voice_cfg = getattr(self._piper_voice, "config", None)
@@ -110,7 +214,6 @@ class PiperTTS:
 
             buf = io.BytesIO()
             with wave.open(buf, "wb") as wf:
-                # Always initialize WAV header upfront so wave.close() never fails with "# channels not specified"
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
                 wf.setframerate(sample_rate)
@@ -122,7 +225,6 @@ class PiperTTS:
                     else:
                         self._piper_voice.synthesize_wav(cleaned, wf)
                 else:
-                    # Legacy piper-tts API fallback
                     res = self._piper_voice.synthesize(
                         cleaned,
                         wf,
@@ -131,7 +233,6 @@ class PiperTTS:
                         noise_scale=self._tts_cfg.noise_scale,
                         noise_w=self._tts_cfg.noise_w,
                     )
-                    # If synthesize returned an iterable of AudioChunk objects instead of writing to wf
                     if res is not None and hasattr(res, "__iter__"):
                         for chunk in res:
                             pcm = getattr(chunk, "audio_int16_bytes", None)
@@ -180,7 +281,7 @@ class PiperTTS:
         text: str,
         on_level: Optional[Callable[[float], None]] = None,
     ) -> bytes:
-        """Synthesize text with Piper TTS (streaming sentence-by-sentence when enabled) and play aloud."""
+        """Synthesize text with Kokoro/Piper TTS (streaming sentence-by-sentence when enabled) and play aloud."""
         cleaned = (text or "").strip()
         if not cleaned:
             return b""
@@ -257,3 +358,6 @@ class PiperTTS:
             player_thread.join(timeout=30.0)
 
         return synthesized_chunks
+
+
+ToluTTS = PiperTTS

@@ -1,6 +1,6 @@
-# Tolu — Local-First AI Voice Companion (Raspberry Pi 4 & Windows)
+# Tolu — Local-First AI Voice Companion (Windows & Raspberry Pi 4)
 
-**Tolu** (she/her) is a warm, confident, playful, local-first AI voice assistant that runs **100% locally** on a **4GB Raspberry Pi 4** (and Windows for development)—with no cloud LLM dependency, no API rate limits, and a smooth, modern, feminine animated face UI.
+**Tolu** (she/her) is Adrian's warm, playful, witty, local-first AI voice friend. She runs **100% locally** on your PC and Raspberry Pi 4 (4GB)—with zero cloud LLM dependencies, no API limits, natural **Kokoro-82M** & **Piper TTS** voices, persistent local memory, Hubspace smart light control, and a smooth 6-expression animated face UI.
 
 ---
 
@@ -10,7 +10,7 @@
 [USB Mic / Backup Spacebar Push-to-Talk]
    │ 16kHz PCM stream
    ▼
-1. openWakeWord ("Hey Tolu" custom model, or pre-trained "hey_jarvis" placeholder)
+1. openWakeWord ("Hey Tolu" custom model at models/hey_tolu.onnx, or "hey_jarvis" placeholder)
    │ Triggers wake -> plays cheerful 3-note chime
    ▼
 2. Silero VAD + RMS Recorder (Stops recording after ~1.5s of silence)
@@ -20,6 +20,7 @@
    │ Recognized transcript
    ▼
 4. FAST INTENT ROUTER (<50ms, ZERO LLM call for common commands!)
+   ├─► Persistent Memory in data/memory.json ("remember that...", "what do you remember about me?")
    ├─► Hubspace Smart Light via aioafero ("Tolu, lights off", "set lights to 50%", "make lights coral")
    ├─► Timers & Alarms ("set a timer for 10 minutes", "set an alarm for 7:30 am")
    ├─► Reminders in SQLite ("remind me at 6 to call mom", "what are my reminders")
@@ -32,162 +33,122 @@
    │
    │ (Unmatched conversational questions continue to Step 5)
    ▼
-5. Streaming Local Ollama LLM (Default: llama3.2:1b, automatic fallback: tinyllama)
+5. Streaming Local Ollama LLM (llama3.2:1b + tinyllama fallback + data/memory.json facts)
+   │ Speaks quick acknowledgment ("Mm, let me think.") if reply takes > 2 seconds
    │ Streams sentence-by-sentence (6-exchange sliding memory window)
    ▼
-6. Streaming Piper TTS (en_US-amy-medium starts speaking at the first full sentence!)
+6. Streaming Kokoro-82M / Piper TTS (Starts speaking at the first full sentence!)
 ```
 
 ---
 
-## Animated Face UI (`ui/`)
+## Voices: Kokoro-82M vs. Piper TTS (`samples/`)
 
-Tolu's full-screen visual face (`http://127.0.0.1:8080`) renders a smooth, modern, minimal feminine face on an HTML5 Canvas with **6 distinct expressions**:
-- **`idle`**: Slow graceful blink, delicate arched brows and outer eyelash wings, rose-coral breathing glow (`#FF6B8B`), serene smile.
-- **`listening`**: Attentive widened eyes, lifted brows, electric teal (`#00F5D4`) sound-reactive concentric rings that scale with live mic volume.
-- **`thinking`**: Thoughtful upward gaze, swirling iris-violet (`#A66CFF`) orbital rings.
-- **`speaking`**: Expressive eyes and smooth vocal mouth/lip animation synced in real time to Piper TTS audio volume (`#FF8E72`).
-- **`happy`**: Joyful upward crescent arc eyes (`^ ^`), golden-rose blush glow (`#FFD166`), and radiant smile.
-- **`error`**: Sympathetic tilted brows, soft crimson-amber pulse (`#FF4D6D`), and polite spoken explanation.
+Tolu supports two 100% local CPU TTS engines in [`tolu/tts.py`](tolu/tts.py), switchable in [`config.yaml`](config.yaml):
 
-Press **`D`** in the browser at any time to open the developer toolbar and preview all 6 expressions or trigger Push-to-Talk.
+1. **Kokoro-82M (`engine: "kokoro"`, default on PC)**:
+   - Ultra-natural, expressive human prosody powered by `kokoro-onnx` (`models/kokoro/kokoro-v1.0.int8.onnx` + `models/kokoro/voices-v1.0.bin`).
+   - Built-in natural female voices: **`af_heart`** (default — warm, expressive), **`af_bella`**, **`af_nicole`**.
+2. **Piper TTS (`engine: "piper"`, automatic fallback & Raspberry Pi 4 default)**:
+   - Ultra-fast, low-memory neural TTS (`auto_piper_on_pi: true` automatically selects Piper on a 4GB ARM Raspberry Pi 4 so replies stay instant).
+   - Tested female voices in `models/piper/`: `en_US-amy-medium`, `en_US-hfc_female-medium`, `en_US-kristin-medium`, `en_GB-cori-high`, `en_US-lessac-high`.
+
+Compare all generated voice comparison files side-by-side in the local `samples/` folder:
+- `samples/kokoro_af_heart.wav` *(Default)*
+- `samples/kokoro_af_bella.wav`
+- `samples/kokoro_af_nicole.wav`
+- `samples/piper_en_US-hfc_female-medium.wav`
+- `samples/piper_en_US-kristin-medium.wav`
+- `samples/piper_en_GB-cori-high.wav`
+- `samples/piper_en_US-lessac-high.wav`
+
+To switch voices in [`config.yaml`](config.yaml):
+```yaml
+tts:
+  engine: "kokoro"          # Or "piper"
+  auto_piper_on_pi: true    # Automatically use Piper when running on Raspberry Pi ARM
+  kokoro_voice: "af_heart"  # Try "af_heart", "af_bella", or "af_nicole"
+  voice: "en_US-kristin-medium"
+  model_path: "models/piper/en_US-kristin-medium.onnx"
+  config_path: "models/piper/en_US-kristin-medium.onnx.json"
+```
 
 ---
 
-## Setup Guide
+## Personality & Persistent Memory (`data/memory.json`)
 
-### 1. Raspberry Pi 4 (4GB) Automated Setup
+- **Friend-Style Persona ([`prompts/tolu_system_prompt.txt`](prompts/tolu_system_prompt.txt))**:
+  - Tolu calls you **Adrian**, uses natural contractions, reacts to what you say (*"Ooh, nice!"*, *"Wait, seriously?"*), asks occasional follow-up questions, and never says *"As an AI"*.
+- **Persistent Local Facts (`data/memory.json`)**:
+  - Tell her: *"Tolu, remember that my favorite coffee is an iced cortado"* or *"remember that my server IP ends in 71"*.
+  - Ask her: *"Tolu, what do you remember about me?"* or *"forget that my favorite coffee is an iced cortado"*.
+  - All remembered facts are stored locally in `data/memory.json` (excluded from Git via `.gitignore`) and automatically injected into her system prompt on every conversation turn.
+- **>2s Thinking Acknowledgment**:
+  - If a complex question takes Ollama more than 2 seconds (`thinking_ack_delay_sec: 2.0`), Tolu speaks a quick *"Mm, let me think."* before her answer so there's never awkward silence.
 
+---
+
+## Training the `"Hey Tolu"` Wake Word (Official Google Colab Notebook)
+
+Because training `openWakeWord` neural networks requires Linux dependencies (`piper-sample-generator` + GPU augmentation), the easiest and fastest way to produce `models/hey_tolu.onnx` is the official **openWakeWord Google Colab Notebook**:
+
+### Step-by-Step Google Colab Instructions
+
+1. **Open the Official openWakeWord Google Colab Notebook**:
+   - Go to: `https://colab.research.google.com/drive/1q1oe2zOyZp7UsB3jJiQ1IFn8z5YfjwEb`
+   - (Or open the notebook link from the [openWakeWord GitHub README](https://github.com/dscripka/openWakeWord#training-new-models)).
+2. **Select a GPU Runtime in Colab**:
+   - In the top menu, click **Runtime $\rightarrow$ Change runtime type $\rightarrow$ T4 GPU** and click **Save**.
+3. **Enter the Exact `"hey tolu"` Settings in Cell 1 / Parameters**:
+   - **`target_word`**:
+     ```text
+     hey_tolu
+     ```
+     *(Tip: in the full training notebook where multiple phonetic spellings are accepted, use `["hey tolu", "hay tolu", "hey too loo"]`; in the basic single-word Colab field, enter `hey_tolu` or `hey tolu`.)*
+   - **`number_of_examples`**: `5000` (or `10000` for higher robustness)
+   - **`number_of_training_steps`**: `15000` (or `50000` in full mode)
+   - **`false_activation_penalty`**: `1500`
+4. **Run All Cells**:
+   - Click **Runtime $\rightarrow$ Run all**.
+   - First, click the "Test Target Word" audio player in Cell 1 to confirm the synthetic voice pronounces `"hey tolu"` clearly.
+   - Wait ~15–25 minutes while Colab generates synthetic Piper clips, augments them with room impulse responses and background noise, and exports the ONNX model.
+5. **Download & Install `hey_tolu.onnx`**:
+   - At the end of the Colab notebook, `hey_tolu.onnx` (and `hey_tolu.tflite`) will download automatically to your computer.
+   - Place `hey_tolu.onnx` inside this project's `models/` folder:
+     ```text
+     models/hey_tolu.onnx
+     ```
+6. **Automatic Activation**:
+   - Tolu checks for `models/hey_tolu.onnx` on startup ([`tolu/wake_word.py`](tolu/wake_word.py)). The moment `models/hey_tolu.onnx` is present, she automatically switches from the `"hey_jarvis"` placeholder to **`"hey Tolu"`**—no code changes needed!
+   - You can also test your downloaded model against a recorded 16 kHz mono WAV file using:
+     ```bash
+     python scripts/train_wake_word.py --test-wav my_hey_tolu_recording.wav
+     ```
+
+---
+
+## Setup & Running Tolu
+
+### Windows Quick Start
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m tolu.app --check
+python -m tolu.app --text
+python -m tolu.app
+```
+
+### Raspberry Pi 4 (4GB) Automated Setup
 ```bash
 chmod +x scripts/install_pi.sh
 ./scripts/install_pi.sh
 ```
 
-This script:
-1. Installs PipeWire, ALSA, PortAudio, and Chromium for kiosk mode.
-2. Creates `.venv` and installs Tolu with `openwakeword`, `faster-whisper`, `piper-tts`, `silero-vad`, and `aioafero`.
-3. Downloads the `openWakeWord` built-in models.
-4. Downloads the `en_US-amy-medium` natural female Piper TTS voice.
-5. Installs Ollama and pulls both **`llama3.2:1b`** (default) and **`tinyllama`** (fallback).
-6. Installs and enables `tolu.service` and `tolu-kiosk.service` in `/etc/systemd/system/` plus the desktop shortcut `~/.local/share/applications/tolu.desktop`.
-
-### 2. Windows Quick Start
-
-```powershell
-# 1. Activate the virtual environment
-.\.venv\Scripts\Activate.ps1
-
-# 2. Run system diagnostics
-python -m tolu.app --check
-
-# 3. Chat with Tolu in terminal text mode (tests Fast Intent Router, Smart Lights, & Ollama)
-python -m tolu.app --text
-
-# 4. Run full voice mode + visual UI (open http://127.0.0.1:8080 in your browser)
-python -m tolu.app
-```
-
-### 3. RAM Management on a 4GB Raspberry Pi 4
-Tolu preloads her models once at startup (`assistant.preload_models: true` in `config.yaml`), keeps conversation memory trimmed to the last **6 exchanges**, and logs her exact process RSS and system RAM footprint right after startup:
-```text
-[RAM] Tolu RSS: ... MB | System RAM: .../... MB used (... MB free, ...%)
-```
-
----
-
-## Hubspace Smart Light Setup (`.env`)
-
-Tolu controls Hubspace smart lights using the unofficial `aioafero` library. Your Hubspace credentials live **only in a `.env` file** in the project root (never in `config.yaml` and never committed to Git):
-
-```ini
-HUBSPACE_USERNAME=your_hubspace_email@example.com
-HUBSPACE_PASSWORD=your_hubspace_password
-# Optional: target a specific light by name substring (leave blank to control all lights)
-HUBSPACE_LIGHT_NAME=Bedroom
-```
-
-Supported voice commands:
-- **On / Off**: *"Tolu, lights off"*, *"Tolu, turn on the lights"*, *"turn the bedroom light off"*
-- **Brightness**: *"Tolu, set the lights to 50 percent"*, *"dim the lights"*, *"brighten the lights"*
-- **Color & Temperature**: *"Tolu, make the lights coral"*, *"set the lights to warm white"*, *"change the lights to blue"*
-
-If the light is offline or `.env` is not configured, Tolu transitions to her `error` expression and politely tells you the light is unreachable.
-
----
-
-## Training the Custom `"Hey Tolu"` Wake Word
-
-Until `models/hey_tolu.onnx` exists, Tolu uses the pre-trained `"hey_jarvis"` model as a placeholder (plus **`SPACEBAR`** as a backup push-to-talk key).
-
-### Synthetic-Data Method (Piper-Generated `"hey tolu"` Samples)
-
-1. **Synthesize positive `"hey tolu"` WAV variations using Piper TTS**:
-   ```bash
-   python scripts/train_wake_word.py --generate-piper-samples 50 --positive-dir data/wake_word/positive
-   ```
-2. **Generate the `openWakeWord` training configuration YAML**:
-   ```bash
-   python scripts/train_wake_word.py --generate-config models/hey_tolu_training.yaml --phrase "hey Tolu"
-   ```
-3. **Train the full ONNX model (or train a lightweight on-device verifier)**:
-   - Full ONNX pipeline with `openWakeWord`:
-     ```bash
-     git clone https://github.com/dscripka/openWakeWord
-     git clone https://github.com/rhasspy/piper-sample-generator
-     python openWakeWord/openwakeword/train.py --training_config models/hey_tolu_training.yaml --generate_clips
-     python openWakeWord/openwakeword/train.py --training_config models/hey_tolu_training.yaml --augment_clips
-     python openWakeWord/openwakeword/train.py --training_config models/hey_tolu_training.yaml --train_model
-     cp models/hey_tolu_training/hey_tolu.onnx models/hey_tolu.onnx
-     ```
-   - Or train an on-device verifier directly from `data/wake_word/positive/*.wav` and `data/wake_word/negative/*.wav`:
-     ```bash
-     python scripts/train_wake_word.py --train-verifier \
-       --positive-dir data/wake_word/positive \
-       --negative-dir data/wake_word/negative \
-       --output models/hey_tolu_verifier.pkl
-     ```
-4. **Verify your model against a 16 kHz mono WAV recording**:
-   ```bash
-   python scripts/train_wake_word.py --test-wav sample_hey_tolu.wav
-   ```
-
----
-
-## Switching Models, Voices & Pointing the Brain at Another Machine
-
-All model, voice, and host settings live in [`config.yaml`](config.yaml):
-
-### 1. Switching LLM Models
+### Pointing the Brain at Another Machine Later
+Edit `llm.host` and `llm.model` in [`config.yaml`](config.yaml) to point at any remote Ollama server on your home network while keeping the Pi's local `tinyllama` as an automatic fallback:
 ```yaml
 llm:
-  host: "http://localhost:11434"
-  model: "llama3.2:1b"          # Default fast model for Pi 4 (4GB)
+  host: "http://remote-host.local:11434"
+  model: "llama3.2:3b"
   fallback_host: "http://localhost:11434"
-  fallback_model: "tinyllama"   # Automatic fallback if primary model is unavailable
+  fallback_model: "tinyllama"
 ```
-To switch to another model, run `ollama pull <model_name>` and update `llm.model` in `config.yaml`.
-
-### 2. Pointing the Brain at Another Machine Later (e.g., ZimaBoard or Home Server)
-When you want the Raspberry Pi 4 to act as the body and a remote server (such as a ZimaBoard running Ollama on port `11434`) to act as the brain, simply update `llm.host` and `llm.model` in `config.yaml`:
-
-```yaml
-llm:
-  host: "http://zimaos.local:11434"     # Or "http://192.168.0.71:11434"
-  model: "llama3.2:3b"                  # Or "qwen3:4b" (thinking output is automatically stripped)
-  fallback_host: "http://localhost:11434"
-  fallback_model: "tinyllama"           # Automatically used if the remote server is offline!
-```
-
-### 3. Switching Piper Female Voices
-Two natural female English voices work great with Piper:
-- **`en_US-amy-medium`** (warm, friendly — default)
-- **`en_US-lessac-medium`** (clear, expressive)
-
-To switch to `en_US-lessac-medium`:
-```bash
-curl -L https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx \
-  -o models/piper/en_US-lessac-medium.onnx
-curl -L https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json \
-  -o models/piper/en_US-lessac-medium.onnx.json
-```
-Then update `tts.voice`, `tts.model_path`, and `tts.config_path` in [`config.yaml`](config.yaml).
