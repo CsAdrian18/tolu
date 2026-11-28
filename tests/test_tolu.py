@@ -278,18 +278,19 @@ def test_hubspace_light_controller_with_mock_aioafero_bridge(tmp_path: Path) -> 
 
 
 def test_piper_tts_sentence_streaming_and_envelope_playback() -> None:
-    """Verify PiperTTS synthesizes and streams multiple sentences while emitting audio levels."""
+    """Verify PiperTTS synthesizes via piper-tts 1.8+ synthesize_wav and streams multiple sentences with audio levels."""
     cfg = ToluConfig()
     fake_piper = MagicMock()
+    fake_piper.config = SimpleNamespace(sample_rate=22050)
 
-    def _fake_synthesize(text, wav_file: wave.Wave_write, **kwargs):
+    def _fake_synthesize_wav(text, wav_file: wave.Wave_write, syn_config=None, **kwargs):
         samples = [int(6000 * math.sin(2.0 * math.pi * 300.0 * i / 22050.0)) for i in range(2205)]
         wav_file.setnchannels(1)
         wav_file.setsampwidth(2)
         wav_file.setframerate(22050)
         wav_file.writeframes(struct.pack(f"<{len(samples)}h", *samples))
 
-    fake_piper.synthesize.side_effect = _fake_synthesize
+    fake_piper.synthesize_wav.side_effect = _fake_synthesize_wav
     tts = PiperTTS(cfg, piper_voice=fake_piper)
 
     levels: list[float] = []
@@ -303,7 +304,9 @@ def test_piper_tts_sentence_streaming_and_envelope_playback() -> None:
 
     assert len(chunks) == 2
     assert started_sentences == ["Hi there!", "I'm Tolu, ready to help."]
-    assert mock_play.call_count == 2
+    assert fake_piper.synthesize_wav.call_count == 2
+    pw_play_calls = [c for c in mock_play.call_args_list if c.args and c.args[0][0] == "pw-play"]
+    assert len(pw_play_calls) == 2
     assert len(levels) >= 1
 
 

@@ -78,8 +78,22 @@ class PiperTTS:
             logger.debug("Piper Python package preload bypassed (%s); will use piper CLI if available.", exc)
             return model_path.is_file()
 
+    def _build_syn_config(self) -> Optional[Any]:
+        """Build a `piper.config.SynthesisConfig` for `piper-tts` >= 1.3 (`synthesize_wav`)."""
+        try:
+            from piper.config import SynthesisConfig  # type: ignore[import-untyped]
+
+            return SynthesisConfig(
+                speaker_id=self._tts_cfg.speaker_id,
+                length_scale=self._tts_cfg.length_scale,
+                noise_scale=self._tts_cfg.noise_scale,
+                noise_w_scale=self._tts_cfg.noise_w,
+            )
+        except Exception:
+            return None
+
     def synthesize(self, text: str) -> bytes:
-        """Synthesize spoken text to WAV bytes using Piper (Python API or CLI binary)."""
+        """Synthesize spoken text to WAV bytes using Piper (`synthesize_wav` in piper-tts >= 1.3, legacy `synthesize`, or CLI binary)."""
         cleaned = (text or "").strip()
         if not cleaned:
             return b""
@@ -91,16 +105,38 @@ class PiperTTS:
             self.preload()
 
         if self._piper_voice is not None:
+            voice_cfg = getattr(self._piper_voice, "config", None)
+            sample_rate = int(getattr(voice_cfg, "sample_rate", 22050) or 22050)
+
             buf = io.BytesIO()
             with wave.open(buf, "wb") as wf:
-                self._piper_voice.synthesize(
-                    cleaned,
-                    wf,
-                    speaker_id=self._tts_cfg.speaker_id,
-                    length_scale=self._tts_cfg.length_scale,
-                    noise_scale=self._tts_cfg.noise_scale,
-                    noise_w=self._tts_cfg.noise_w,
-                )
+                # Always initialize WAV header upfront so wave.close() never fails with "# channels not specified"
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sample_rate)
+
+                if hasattr(self._piper_voice, "synthesize_wav"):
+                    syn_config = self._build_syn_config()
+                    if syn_config is not None:
+                        self._piper_voice.synthesize_wav(cleaned, wf, syn_config=syn_config)
+                    else:
+                        self._piper_voice.synthesize_wav(cleaned, wf)
+                else:
+                    # Legacy piper-tts API fallback
+                    res = self._piper_voice.synthesize(
+                        cleaned,
+                        wf,
+                        speaker_id=self._tts_cfg.speaker_id,
+                        length_scale=self._tts_cfg.length_scale,
+                        noise_scale=self._tts_cfg.noise_scale,
+                        noise_w=self._tts_cfg.noise_w,
+                    )
+                    # If synthesize returned an iterable of AudioChunk objects instead of writing to wf
+                    if res is not None and hasattr(res, "__iter__"):
+                        for chunk in res:
+                            pcm = getattr(chunk, "audio_int16_bytes", None)
+                            if pcm:
+                                wf.writeframes(pcm)
             return buf.getvalue()
 
         fd, temp_wav = tempfile.mkstemp(suffix=".wav", prefix="tolu_piper_")
