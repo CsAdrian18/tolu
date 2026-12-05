@@ -53,4 +53,5 @@ This folder contains ready-to-run notebooks for both **Kaggle** and **Google Col
 4. **Modern `piper-sample-generator` Shim**: Downloads `models/en_US-libritts_r-medium.pt` and writes `generate_samples.py` importing `generate_samples` / `generate_samples_onnx` from `piper_sample_generator.__main__` with `model` defaulted to `models/en_US-libritts_r-medium.pt`.
 5. **Direct openWakeWord `v0.5.1` Backbone Download**: Downloads `melspectrogram.onnx` and `embedding_model.onnx` directly into `openwakeword/openwakeword/resources/models/` without calling `download_models()` from the working directory.
 6. **Idempotent 17GB Feature Download**: Skips downloading `openwakeword_features_ACAV100M_2000_hrs_16bit.npy` if already present.
-7. **Clear `[PASS]` / `[FAIL]` Checks After Every Stage** and **Exports Both `.onnx` and `.tflite`**.
+7. **Single-Session `numpy` ABI Protection (Kaggle Commit Mode)**: Steps 1–2 defer all `torch`/`numpy`/`scipy` imports until Step 3 and pin Kaggle's preinstalled `numpy` version in `/kaggle/working/constraints.txt` (`-c /kaggle/working/constraints.txt` on every `pip install`, with automatic `--no-deps` fallback reporting) so `Save & Run All` never mixes `numpy` versions in memory.
+8. **Clear `[PASS]` / `[FAIL]` Checks After Every Stage** and **Exports Both `.onnx` and `.tflite`**.
