@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Tolu AI Voice Companion
+Comment=Launch Tolu Full-Screen Visual Face UI
+Exec=/bin/bash __REPO_DIR__/scripts/start_kiosk.sh
+Icon=utilities-terminal
+Terminal=false
+Categories=Utility;AudioVideo;
+StartupNotify=false

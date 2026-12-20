@@ -1,0 +1,18 @@
+[Unit]
+Description=Tolu Full-Screen Kiosk Visual UI
+After=graphical.target tolu.service
+Requires=tolu.service
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__REPO_DIR__
+Environment="DISPLAY=:0"
+Environment="XDG_RUNTIME_DIR=/run/user/__UID__"
+Environment="TOLU_UI_URL=http://127.0.0.1:8080"
+ExecStart=/bin/bash __REPO_DIR__/scripts/start_kiosk.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical.target

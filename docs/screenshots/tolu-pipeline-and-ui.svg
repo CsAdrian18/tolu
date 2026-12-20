@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 340" width="100%" height="100%" role="img" aria-label="Tolu 6-state animated kiosk face UI and low-latency local voice pipeline">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B0C14" />
+      <stop offset="100%" stop-color="#131726" />
+    </linearGradient>
+    <radialGradient id="face-glow" cx="50%" cy="46%" r="55%">
+      <stop offset="0%" stop-color="#00F5D4" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#0B0C14" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <rect x="1" y="1" width="1118" height="338" rx="14" fill="url(#bg)" stroke="#262E45" stroke-width="1.5" />
+
+  <!-- Left Panel: Raspberry Pi Display Kiosk Preview -->
+  <g transform="translate(28, 26)">
+    <rect x="0" y="0" width="356" height="288" rx="12" fill="#0E111D" stroke="#28324E" stroke-width="1.5" />
+    <rect x="0" y="0" width="356" height="288" rx="12" fill="url(#face-glow)" />
+    <text x="18" y="26" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#8C99B8">
+      pi-kiosk :: ws://127.0.0.1:8765
+    </text>
+    <circle cx="332" cy="22" r="4.5" fill="#00F5D4" />
+
+    <!-- Tolu Animated Face (Listening State) -->
+    <g transform="translate(178, 128)">
+      <!-- Eyes -->
+      <rect x="-66" y="-28" width="36" height="44" rx="18" fill="#00F5D4" />
+      <rect x="30" y="-28" width="36" height="44" rx="18" fill="#00F5D4" />
+      <circle cx="-42" cy="-14" r="5" fill="#E6FFFB" />
+      <circle cx="54" cy="-14" r="5" fill="#E6FFFB" />
+      <!-- Blush & Smile -->
+      <ellipse cx="-74" cy="24" rx="12" ry="6" fill="#FF6B8B" fill-opacity="0.38" />
+      <ellipse cx="74" cy="24" rx="12" ry="6" fill="#FF6B8B" fill-opacity="0.38" />
+      <path d="M -20 26 Q 0 42 20 26" fill="none" stroke="#00F5D4" stroke-width="4" stroke-linecap="round" />
+    </g>
+
+    <!-- 6-State Palette Pills -->
+    <g transform="translate(18, 224)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">
+      <rect x="0" y="0" width="48" height="22" rx="5" fill="#1A1520" stroke="#FF6B8B" stroke-width="1" />
+      <text x="24" y="15" text-anchor="middle" fill="#FF6B8B">idle</text>
+
+      <rect x="54" y="0" width="68" height="22" rx="5" fill="#0D2628" stroke="#00F5D4" stroke-width="1.2" />
+      <text x="88" y="15" text-anchor="middle" fill="#00F5D4">listen</text>
+
+      <rect x="128" y="0" width="60" height="22" rx="5" fill="#1C162E" stroke="#A66CFF" stroke-width="1" />
+      <text x="158" y="15" text-anchor="middle" fill="#A66CFF">think</text>
+
+      <rect x="194" y="0" width="60" height="22" rx="5" fill="#261A1A" stroke="#FF8E72" stroke-width="1" />
+      <text x="224" y="15" text-anchor="middle" fill="#FF8E72">speak</text>
+
+      <rect x="260" y="0" width="60" height="22" rx="5" fill="#262114" stroke="#FFD166" stroke-width="1" />
+      <text x="290" y="15" text-anchor="middle" fill="#FFD166">happy</text>
+    </g>
+
+    <text x="178" y="268" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#B8C3DC">
+      "Hey Tolu, turn off the desk lamp"
+    </text>
+  </g>
+
+  <!-- Right Panel: Split Edge (Pi 4) + Home-Server LAN Architecture -->
+  <g transform="translate(412, 26)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <text x="0" y="20" font-size="15.5" font-weight="700" fill="#F8F9FA" letter-spacing="0.2">
+      Local Voice Pipeline — Edge Pi 4 + Home-Server LLM Brain
+    </text>
+    <text x="0" y="40" font-size="12.5" fill="#94A3B8">
+      Zero cloud audio upload · Sub-50ms deterministic router · Sentence-streamed neural TTS
+    </text>
+
+    <!-- Stage 1 -->
+    <g transform="translate(0, 62)">
+      <rect x="0" y="0" width="212" height="96" rx="9" fill="#141A2B" stroke="#2D3A59" stroke-width="1.2" />
+      <text x="14" y="24" font-family="ui-monospace, monospace" font-size="11" fill="#00F5D4">01 · WAKE + VAD (PI 4)</text>
+      <text x="14" y="46" font-size="13.5" font-weight="600" fill="#F1F5F9">openWakeWord + Silero</text>
+      <text x="14" y="66" font-size="11.5" fill="#94A3B8">Custom hey_tolu.onnx model</text>
+      <text x="14" y="82" font-size="11.5" fill="#94A3B8">16kHz PCM · 1.5s silence cut</text>
+    </g>
+
+    <!-- Stage 2 -->
+    <g transform="translate(234, 62)">
+      <rect x="0" y="0" width="212" height="96" rx="9" fill="#141A2B" stroke="#2D3A59" stroke-width="1.2" />
+      <text x="14" y="24" font-family="ui-monospace, monospace" font-size="11" fill="#4CC9F0">02 · LOCAL STT (PI 4)</text>
+      <text x="14" y="46" font-size="13.5" font-weight="600" fill="#F1F5F9">faster-whisper tiny.en</text>
+      <text x="14" y="66" font-size="11.5" fill="#94A3B8">CPU int8 quantization</text>
+      <text x="14" y="82" font-size="11.5" fill="#94A3B8">Phonetic wake-alias cleanup</text>
+    </g>
+
+    <!-- Stage 3 -->
+    <g transform="translate(468, 62)">
+      <rect x="0" y="0" width="212" height="96" rx="9" fill="#141A2B" stroke="#FFD166" stroke-opacity="0.55" stroke-width="1.2" />
+      <text x="14" y="24" font-family="ui-monospace, monospace" font-size="11" fill="#FFD166">03 · FAST ROUTER (&lt;50ms)</text>
+      <text x="14" y="46" font-size="13.5" font-weight="600" fill="#F1F5F9">11 Offline Skills</text>
+      <text x="14" y="66" font-size="11.5" fill="#94A3B8">Timers, SQLite reminders,</text>
+      <text x="14" y="82" font-size="11.5" fill="#94A3B8">daily brief, Hubspace lights</text>
+    </g>
+
+    <!-- Stage 4 -->
+    <g transform="translate(0, 178)">
+      <rect x="0" y="0" width="332" height="110" rx="9" fill="#18152B" stroke="#A66CFF" stroke-opacity="0.55" stroke-width="1.2" />
+      <text x="16" y="25" font-family="ui-monospace, monospace" font-size="11" fill="#A66CFF">04 · HOME-SERVER BRAIN (LAN OLLAMA)</text>
+      <text x="16" y="48" font-size="14" font-weight="600" fill="#F1F5F9">Streaming llama3.2:1b + tinyllama Fallback</text>
+      <text x="16" y="70" font-size="12" fill="#94A3B8">Offloads LLM inference over home LAN (or local PC)</text>
+      <text x="16" y="89" font-size="12" fill="#94A3B8">6-turn sliding context + local data/memory.json facts</text>
+    </g>
+
+    <!-- Stage 5 -->
+    <g transform="translate(352, 178)">
+      <rect x="0" y="0" width="328" height="110" rx="9" fill="#1E1720" stroke="#FF8E72" stroke-opacity="0.55" stroke-width="1.2" />
+      <text x="16" y="25" font-family="ui-monospace, monospace" font-size="11" fill="#FF8E72">05 · STREAMING TTS + ENVELOPE SYNC</text>
+      <text x="16" y="48" font-size="14" font-weight="600" fill="#F1F5F9">Piper TTS (Pi 4) / Kokoro-82M (Desktop)</text>
+      <text x="16" y="70" font-size="12" fill="#94A3B8">Speaks sentence 1 while sentence 2 generates</text>
+      <text x="16" y="89" font-size="12" fill="#94A3B8">Pre-cached natural fillers when latency &gt; 2.5s</text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,54 @@
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.cache/
+*cache*
+
+# Environment & credentials (NEVER commit secrets or Hubspace login)
+.env
+.env*
+*credentials*
+*secret*
+*token*
+*.pem
+*.key
+
+# Logs & runtime state
+*.log
+
+# Large AI models (wake word, Kokoro TTS, Piper TTS, faster-whisper cache)
+models/
+*.onnx
+*.onnx.json
+*.tflite
+*.pkl
+*.bin
+
+# Generated voice samples & audio recordings
+samples/
+*.wav
+*.mp3
+*.ogg
+*.flac
+music/
+
+# Personal local data (persistent memory JSON & SQLite reminders/notes/timers)
+data/
+data/memory.json
+memory.json
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm

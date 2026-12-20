@@ -1,0 +1,137 @@
+# ==============================================================================
+# Tolu — Local AI Voice Companion Configuration (Windows & Raspberry Pi 4 4GB)
+# Everything runs 100% locally on your home network with no cloud LLM required.
+# ==============================================================================
+
+assistant:
+  name: "Tolu"
+  pronouns: "she/her"
+  user_name: "Adrian"
+  system_prompt_file: "prompts/tolu_system_prompt.txt"
+  memory_file: "data/memory.json"      # Persistent local facts ("remember that...")
+  todo_file: "data/todo.json"          # Persistent local to-do list with optional due dates
+  memory_turns: 6                      # Session short-term history (last 6 exchanges)
+  preload_models: true                 # Load models & pre-generate thinking fillers at startup
+  thinking_ack_enabled: true           # Speak one short natural filler phrase if reply takes > 2.5s
+  thinking_ack_delay_sec: 2.5
+  thinking_ack_phrases:
+    - "One sec."
+    - "Let me think."
+    - "Good question."
+    - "Okay, give me a second."
+  fallback_error_reply: "Sorry, I didn't catch that."
+
+wake_word:
+  phrase: "hey Tolu"
+  # Path to your custom openWakeWord model trained via Google Colab.
+  # Auto-used when present; falls back to placeholder_model ("hey_jarvis") otherwise.
+  custom_model_path: "models/hey_tolu.onnx"
+  placeholder_model: "hey_jarvis"
+  # Direct score threshold (0.01 to 0.99). Lower = more sensitive, Higher = stricter.
+  # Try 0.35 - 0.45 if wake detections feel hard to trigger, or 0.55+ if false positives occur.
+  detection_threshold: 0.45
+  sensitivity: 0.55
+  inference_framework: "onnx"
+  cooldown_sec: 1.2
+  push_to_talk_spacebar: true          # Backup push-to-talk key (SPACEBAR)
+
+audio:
+  sample_rate: 16000
+  channels: 1
+  frame_ms: 80
+  input_device: null
+  output_device: null
+  volume: 0.85
+  chime_enabled: true
+  chime_volume: 0.35
+  use_silero_vad: true
+  silero_threshold: 0.50
+  vad_speech_rms_threshold: 220.0
+  vad_silence_duration_sec: 1.5        # Stop recording after ~1.5 seconds of silence
+  vad_min_speech_sec: 0.24
+  vad_max_record_sec: 12.0
+
+stt:
+  engine: "faster-whisper"
+  model_size: "tiny.en"
+  device: "cpu"
+  compute_type: "int8"
+  language: "en"
+  beam_size: 2
+  name_aliases:
+    - "Tolu"
+    - "Tulu"
+    - "Cholu"
+    - "Toolu"
+    - "Tolo"
+
+router:
+  enabled: true
+  db_path: "data/tolu.db"
+  todo_file: "data/todo.json"
+  music_dir: "music"
+  smart_light:
+    enabled: true
+    provider: "hubspace"               # Uses aioafero; credentials live ONLY in .env
+    default_light_name: null
+    timeout_sec: 6.0
+  weather:
+    city: "Orlando"
+    latitude: 28.5383
+    longitude: -81.3792
+    temperature_unit: "fahrenheit"
+    timeout_sec: 3.5
+
+llm:
+  provider: "ollama"
+  host: "http://localhost:11434"
+  model: "llama3.2:1b"
+  fallback_host: "http://localhost:11434"
+  fallback_model: "tinyllama"
+  temperature: 0.55
+  max_tokens: 80
+  timeout_sec: 20.0
+  stream: true
+  keep_alive: "30m"
+  disable_thinking: true
+  cloud_fallback:
+    enabled: false
+    endpoint: ""
+    model: ""
+    api_key_env: "TOLU_CLOUD_API_KEY"
+    timeout_sec: 4.0
+
+tts:
+  engine: "kokoro"
+  auto_piper_on_pi: true
+  kokoro_voice: "af_heart"
+  kokoro_model_path: "models/kokoro/kokoro-v1.0.int8.onnx"
+  kokoro_voices_path: "models/kokoro/voices-v1.0.bin"
+  kokoro_speed: 1.0
+  kokoro_lang: "en-us"
+  voice: "en_US-amy-medium"
+  model_path: "models/piper/en_US-amy-medium.onnx"
+  config_path: "models/piper/en_US-amy-medium.onnx.json"
+  piper_binary: "piper"
+  speaker_id: 0
+  length_scale: 0.94
+  noise_scale: 0.667
+  noise_w: 0.8
+  stream_sentences: true
+
+ui:
+  http_host: "127.0.0.1"
+  http_port: 8080
+  ws_host: "127.0.0.1"
+  ws_port: 8765
+  kiosk_mode: true
+  colors:
+    background: "#0B0C14"
+    idle: "#FF6B8B"
+    listening: "#00F5D4"
+    thinking: "#A66CFF"
+    speaking: "#FF8E72"
+    happy: "#FFD166"
+    error: "#FF4D6D"
+    accent: "#4CC9F0"
+    text: "#F8F9FA"
