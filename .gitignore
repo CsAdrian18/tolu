@@ -17,6 +17,7 @@ build/
 # Environment & credentials (NEVER commit secrets or Hubspace login)
 .env
 .env*
+!.env.example
 *credentials*
 *secret*
 *token*
