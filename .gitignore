@@ -14,9 +14,10 @@ build/
 .cache/
 *cache*
 
-# Environment & credentials (NEVER commit secrets or Hubspace login)
+# Environment & credentials (NEVER commit secrets, local overrides, or Hubspace login)
 .env
 .env*
+config.local.yaml
 *credentials*
 *secret*
 *token*

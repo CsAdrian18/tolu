@@ -84,6 +84,11 @@ router:
 
 llm:
   provider: "ollama"
+  active_brain: "pi"                   # Default brain ("pi" or "zima"); switched via `tolu brain zima|pi`
+  brain_state_file: "data/brain.json"
+  brains:
+    pi: "http://127.0.0.1:11434"
+    zima: ""                           # Set ZIMA_OLLAMA_HOST in .env or config.local.yaml (kept out of git)
   host: "http://localhost:11434"
   model: "llama3.2:1b"
   fallback_host: "http://localhost:11434"

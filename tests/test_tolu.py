@@ -434,6 +434,9 @@ async def test_end_to_end_assistant_pipeline_and_light_command(tmp_path: Path) -
                 serve_ui=False,
                 max_interactions=1,
             )
+            voice_timings = assistant.last_timings_ms
+            assert "stop_talking_to_first_word_ms" in voice_timings
+            assert voice_timings["stop_talking_to_first_word_ms"] >= 0.0
 
             # 2. Smart light command: "Tolu, lights off" -> Happy expression
             light_reply = await asyncio.to_thread(
@@ -462,3 +465,94 @@ async def test_end_to_end_assistant_pipeline_and_light_command(tmp_path: Path) -
         assert any(p["reply"] == "I'm running hundred percent locally on your Pi!" for p in speaking_pkts)
     finally:
         assistant.ui.stop()
+
+
+def test_pi_and_zima_brain_switching_warmup_fallback_and_latency_log(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify `pi` default, `.env` Zima override, `tolu brain zima|pi` warmup, Zima->Pi fallback log, and latency log."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("ZIMA_OLLAMA_HOST=http://zima-box.internal:11434\n", encoding="utf-8")
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.delenv("ZIMA_OLLAMA_HOST", raising=False)
+
+    cfg = load_config(cfg_file)
+    assert cfg.llm.active_brain == "pi"
+    assert cfg.llm.model == "llama3.2:1b"
+    assert cfg.llm.brains["pi"] == "http://127.0.0.1:11434"
+    assert cfg.llm.brains["zima"] == "http://zima-box.internal:11434"
+
+    calls: list[tuple[str, dict]] = []
+    zima_online = [True]
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._payload
+
+    class _FakeClient:
+        def get(self, url: str):
+            if "zima-box.internal" in url and not zima_online[0]:
+                raise ConnectionError("Zima offline")
+            return _FakeResp({"models": [{"name": "llama3.2:1b"}]})
+
+        def post(self, url: str, json: dict):
+            if "zima-box.internal" in url and not zima_online[0]:
+                raise ConnectionError("Zima offline")
+            calls.append((url, json))
+            return _FakeResp(
+                {
+                    "message": {"content": "A server is a computer that provides services on a network."},
+                    "eval_count": 14,
+                    "eval_duration": 700_000_000,
+                }
+            )
+
+    cfg.llm.stream = False
+    running_brain = OllamaBrain(cfg, http_client=_FakeClient())  # type: ignore[arg-type]
+    switcher_brain = OllamaBrain(cfg, http_client=_FakeClient())  # type: ignore[arg-type]
+
+    assert running_brain.active_brain == "pi"
+
+    # 1. Switch to Zima: warms llama3.2:1b immediately and running_brain hot-reloads data/brain.json
+    active, ok, msg = switcher_brain.switch_brain("zima", pull_if_missing=True)
+    assert active == "zima" and ok is True
+    assert "zima-box.internal:11434" in msg
+    assert calls[-1][0] == "http://zima-box.internal:11434/api/chat"
+    assert calls[-1][1]["options"]["num_predict"] == 1
+
+    assert running_brain.active_brain == "zima"
+    reply_zima = running_brain.chat("Explain what a server is in two sentences")
+    assert "server" in reply_zima.lower()
+    assert running_brain.last_brain_used == "zima"
+    assert running_brain.last_metrics["tokens_per_sec"] == pytest.approx(20.0)
+
+    # 2. If Zima goes offline mid-session, Tolu falls back to Pi (127.0.0.1:11434) and logs it clearly
+    zima_online[0] = False
+    with caplog.at_level("WARNING"):
+        reply_fb = running_brain.chat("Explain what a server is in two sentences")
+    assert "server" in reply_fb.lower()
+    assert running_brain.used_pi_fallback_last_turn is True
+    assert running_brain.last_brain_used == "pi"
+    assert calls[-1][0] == "http://127.0.0.1:11434/api/chat"
+    assert any("falling back to Pi brain" in rec.message for rec in caplog.records)
+
+    # 3. Switching to Zima while Zima is unreachable falls back to Pi and warms Pi
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        active_fb, ok_fb, _ = switcher_brain.switch_brain("zima", pull_if_missing=True)
+    assert active_fb == "pi" and ok_fb is False
+    assert any("falling back to Pi brain" in rec.message for rec in caplog.records)
+
+    # 4. Switch explicitly back to Pi
+    active_pi, ok_pi, _ = switcher_brain.switch_brain("pi", pull_if_missing=False)
+    assert active_pi == "pi" and ok_pi is True
+    assert running_brain.active_brain == "pi"

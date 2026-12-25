@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from tolu.audio import (
     AudioRecorderVAD,
+    compute_rms_level,
     generate_cheerful_chime,
     play_wav_bytes,
     stop_playback,
@@ -208,6 +209,8 @@ class ToluAssistant:
                 pass
         elif action == "reset_memory":
             self.brain.reset_memory()
+        elif action == "set_brain" and cmd.get("brain") in ("pi", "zima"):
+            self.brain.switch_brain(str(cmd["brain"]))
 
     def play_wake_chime(self) -> None:
         """Play Tolu's short cheerful wake chime."""
@@ -232,10 +235,13 @@ class ToluAssistant:
         *,
         speak_reply: bool = True,
         timings: Optional[Dict[str, float]] = None,
+        skip_router: bool = False,
+        speech_end_ts: Optional[float] = None,
     ) -> str:
         """Route a text query through the Fast Intent Router first, falling back to streaming Ollama."""
         t_start = time.perf_counter()
         metrics = timings if timings is not None else {}
+        first_word_ts: Optional[float] = None
 
         normalized = normalize_name_aliases(user_text, self.config.stt.name_aliases)
         if not normalized.strip():
@@ -243,12 +249,16 @@ class ToluAssistant:
 
         self.ui.broadcast_state(ToluState.THINKING, level=0.0, transcript=normalized)
 
-        # 1. Try Fast Intent Router (<50ms, zero LLM call)
-        t_route0 = time.perf_counter()
-        route_res = self.router.route(normalized)
-        metrics["router_ms"] = round((time.perf_counter() - t_route0) * 1000.0, 1)
+        # 1. Try Fast Intent Router (<50ms, zero LLM call) unless explicitly skipped
+        if skip_router:
+            route_res = None
+            metrics["router_ms"] = 0.0
+        else:
+            t_route0 = time.perf_counter()
+            route_res = self.router.route(normalized)
+            metrics["router_ms"] = round((time.perf_counter() - t_route0) * 1000.0, 1)
 
-        if route_res.handled:
+        if route_res is not None and route_res.handled:
             reply_text = route_res.reply
             metrics["source"] = f"router:{route_res.skill}"  # type: ignore[assignment]
             metrics["llm_ms"] = 0.0
@@ -270,6 +280,7 @@ class ToluAssistant:
 
             t_tts0 = time.perf_counter()
             if speak_reply and route_res.action != "stop":
+                first_word_ts = time.perf_counter()
                 self._speak_safe(reply_text)
             if route_res.mood == "happy":
                 self._set_state(
@@ -280,6 +291,15 @@ class ToluAssistant:
                 )
             metrics["tts_ms"] = round((time.perf_counter() - t_tts0) * 1000.0, 1)
             metrics["total_turn_ms"] = round((time.perf_counter() - t_start) * 1000.0, 1)
+            if speech_end_ts is not None and first_word_ts is not None:
+                stop_to_word_ms = round(max(0.0, (first_word_ts - speech_end_ts) * 1000.0), 1)
+                metrics["stop_talking_to_first_word_ms"] = stop_to_word_ms
+                logger.info(
+                    "[LATENCY] source=router(%s) | stop_talking_to_first_word=%.0fms (%.2fs)",
+                    route_res.skill,
+                    stop_to_word_ms,
+                    stop_to_word_ms / 1000.0,
+                )
             self._last_timings_ms = dict(metrics)
             logger.info(
                 "[TIMING] source=router(%s) | router=%.1fms | tts=%.1fms | total=%.1fms",
@@ -349,8 +369,10 @@ class ToluAssistant:
                     )
 
                 def _on_first_audio() -> None:
-                    nonlocal first_audio_ms
-                    first_audio_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
+                    nonlocal first_audio_ms, first_word_ts
+                    now_ts = time.perf_counter()
+                    first_word_ts = now_ts
+                    first_audio_ms = round((now_ts - t_start) * 1000.0, 1)
 
                 self._set_state(ToluState.SPEAKING, level=0.0, transcript=normalized, reply="...")
                 try:
@@ -377,6 +399,7 @@ class ToluAssistant:
                     )
                     if speak_reply:
                         t_tts0 = time.perf_counter()
+                        first_word_ts = t_tts0
                         self._speak_safe(reply_text)
                         first_audio_ms = round((time.perf_counter() - t_tts0) * 1000.0, 1)
         except Exception as llm_exc:
@@ -397,10 +420,25 @@ class ToluAssistant:
         total_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
         metrics["first_audio_ms"] = first_audio_ms if first_audio_ms is not None else total_ms
         metrics["total_turn_ms"] = total_ms
+        raw_brain_used = getattr(self.brain, "last_brain_used", None)
+        brain_used = raw_brain_used if isinstance(raw_brain_used, str) and raw_brain_used else "pi"
+        model_used = self.config.llm.fallback_model if self.brain.used_fallback_last_turn else self.config.llm.model
+        metrics["source"] = f"ollama:{brain_used}:{model_used}"  # type: ignore[assignment]
+        if speech_end_ts is not None:
+            word_ts = first_word_ts if first_word_ts is not None else time.perf_counter()
+            stop_to_word_ms = round(max(0.0, (word_ts - speech_end_ts) * 1000.0), 1)
+            metrics["stop_talking_to_first_word_ms"] = stop_to_word_ms
+            logger.info(
+                "[LATENCY] brain=%s | stop_talking_to_first_word=%.0fms (%.2fs)",
+                brain_used,
+                stop_to_word_ms,
+                stop_to_word_ms / 1000.0,
+            )
         self._last_timings_ms = dict(metrics)
         logger.info(
-            "[TIMING] source=ollama(%s) | router=%.1fms | first_audio=%.1fms | total=%.1fms",
-            self.config.llm.fallback_model if self.brain.used_fallback_last_turn else self.config.llm.model,
+            "[TIMING] source=ollama(%s:%s) | router=%.1fms | first_audio=%.1fms | total=%.1fms",
+            brain_used,
+            model_used,
             metrics.get("router_ms", 0.0),
             metrics["first_audio_ms"],
             total_ms,
@@ -423,13 +461,26 @@ class ToluAssistant:
 
             # 2. Record until silence (VAD) while streaming live mic level to UI
             self._set_state(ToluState.LISTENING, level=0.0, transcript="Listening...", reply="")
-            stream = frame_stream if frame_stream is not None else self.recorder.iter_mic_frames()
+            raw_stream = frame_stream if frame_stream is not None else self.recorder.iter_mic_frames()
+            last_speech_ts: Optional[float] = None
+
+            def _track_speech_end(src: Iterable[bytes]) -> Iterable[bytes]:
+                nonlocal last_speech_ts
+                for frm in src:
+                    if frm:
+                        rms, _ = compute_rms_level(frm)
+                        if rms >= self.config.audio.vad_speech_rms_threshold:
+                            last_speech_ts = time.perf_counter()
+                    yield frm
+
             t_vad0 = time.perf_counter()
             wav_bytes = self.recorder.record_from_frames(
-                stream,
+                _track_speech_end(raw_stream),
                 on_level=self.ui.update_level,
             )
-            timings["record_ms"] = round((time.perf_counter() - t_vad0) * 1000.0, 1)
+            t_vad_done = time.perf_counter()
+            timings["record_ms"] = round((t_vad_done - t_vad0) * 1000.0, 1)
+            speech_end_ts = last_speech_ts if last_speech_ts is not None else t_vad_done
             if not wav_bytes:
                 logger.info("No speech detected during listening window.")
                 self._set_state(ToluState.IDLE, level=0.0, transcript="")
@@ -461,6 +512,7 @@ class ToluAssistant:
                 user_text,
                 speak_reply=True,
                 timings=timings,
+                speech_end_ts=speech_end_ts,
             )
             return reply_text
         except Exception as exc:
@@ -640,9 +692,20 @@ def build_tolu(config_path: str | Path = "config.yaml") -> ToluAssistant:
     return ToluAssistant(config=cfg)
 
 
-def main() -> None:
-    """CLI entry point supporting `tolu`, `tolu --text`, and `tolu --check`."""
+def main(argv: Optional[List[str]] = None) -> None:
+    """CLI entry point supporting `tolu`, `tolu --text`, `tolu --check`, and `tolu brain [pi|zima]`."""
     parser = argparse.ArgumentParser(description="Tolu: Fast Local-First AI Voice Companion")
+    parser.add_argument(
+        "command",
+        nargs="?",
+        choices=["brain"],
+        help="Optional subcommand (`tolu brain pi` or `tolu brain zima`)",
+    )
+    parser.add_argument(
+        "target",
+        nargs="?",
+        help="Brain target for `tolu brain`: `pi`, `zima`, or `status`",
+    )
     parser.add_argument(
         "-c",
         "--config",
@@ -664,7 +727,7 @@ def main() -> None:
         action="store_true",
         help="Run system diagnostics (mic, speaker, Ollama, models, Piper voice, wake word) and print fix commands",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     logging.basicConfig(
         level=logging.INFO,
@@ -672,6 +735,21 @@ def main() -> None:
     )
 
     cfg = load_config(args.config)
+    if args.command == "brain":
+        brain = OllamaBrain(cfg)
+        target = (args.target or "status").strip().lower()
+        if target in ("status", ""):
+            active = brain.active_brain
+            print(f"Active brain: {active} ({brain.get_brain_host(active) or 'unconfigured'}) | model: {cfg.llm.model}")
+            return
+        if target not in ("pi", "zima"):
+            parser.error("Usage: tolu brain [pi|zima|status]")
+        active, ok, msg = brain.switch_brain(target, pull_if_missing=True)
+        print(msg)
+        if target == "zima" and not ok:
+            sys.exit(0)
+        return
+
     if args.check:
         sys.exit(print_diagnostics_report(cfg))
 

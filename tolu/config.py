@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from enum import Enum
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+from dotenv import load_dotenv
 import yaml
 
 DEFAULT_THINKING_FILLERS = [
@@ -145,6 +147,11 @@ class CloudFallbackConfig:
 @dataclass
 class LLMConfig:
     provider: str = "ollama"
+    active_brain: str = "pi"
+    brain_state_file: str = "data/brain.json"
+    brains: Dict[str, str] = field(
+        default_factory=lambda: {"pi": "http://127.0.0.1:11434", "zima": ""}
+    )
     host: str = "http://localhost:11434"
     model: str = "llama3.2:1b"
     fallback_host: str = "http://localhost:11434"
@@ -243,6 +250,27 @@ def load_config(config_path: str | Path = "config.yaml") -> ToluConfig:
             if isinstance(loaded, dict):
                 raw = loaded
 
+    local_override_path = base_dir / "config.local.yaml"
+    if local_override_path.is_file() and local_override_path.resolve() != path:
+        with open(local_override_path, "r", encoding="utf-8") as f:
+            local_loaded = yaml.safe_load(f)
+            if isinstance(local_loaded, dict):
+                for section, vals in local_loaded.items():
+                    if isinstance(vals, dict) and isinstance(raw.get(section), dict):
+                        merged_sec = dict(raw[section])
+                        for k, v in vals.items():
+                            if isinstance(v, dict) and isinstance(merged_sec.get(k), dict):
+                                merged_sec[k] = {**merged_sec[k], **v}
+                            else:
+                                merged_sec[k] = v
+                        raw[section] = merged_sec
+                    else:
+                        raw[section] = vals
+
+    env_path = base_dir / ".env"
+    if env_path.is_file():
+        load_dotenv(dotenv_path=env_path, override=False)
+
     ui_raw = dict(raw.get("ui") or {})
     colors_raw = ui_raw.pop("colors", None)
     ui_cfg = _merge_dataclass(UIConfig, ui_raw)
@@ -260,7 +288,21 @@ def load_config(config_path: str | Path = "config.yaml") -> ToluConfig:
 
     llm_raw = dict(raw.get("llm") or {})
     cloud_raw = llm_raw.pop("cloud_fallback", None)
+    brains_raw = llm_raw.pop("brains", None)
     llm_cfg = _merge_dataclass(LLMConfig, llm_raw)
+    merged_brains = {"pi": "http://127.0.0.1:11434", "zima": ""}
+    if isinstance(brains_raw, dict):
+        for k, v in brains_raw.items():
+            if v is not None:
+                merged_brains[str(k).strip().lower()] = str(v).strip()
+    env_zima = (
+        os.environ.get("ZIMA_OLLAMA_HOST")
+        or os.environ.get("TOLU_ZIMA_HOST")
+        or ""
+    ).strip()
+    if env_zima:
+        merged_brains["zima"] = env_zima
+    llm_cfg.brains = merged_brains
     if isinstance(cloud_raw, dict):
         llm_cfg.cloud_fallback = _merge_dataclass(CloudFallbackConfig, cloud_raw)
 
