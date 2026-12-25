@@ -241,6 +241,10 @@ def _merge_dataclass(cls: Any, raw: Optional[Dict[str, Any]]) -> Any:
 def load_config(config_path: str | Path = "config.yaml") -> ToluConfig:
     """Load ToluConfig from a YAML file, falling back to defaults for any omitted fields."""
     path = Path(config_path).resolve()
+    if not path.exists() and Path(config_path) == Path("config.yaml"):
+        repo_cfg = Path(__file__).resolve().parent.parent / "config.yaml"
+        if repo_cfg.is_file():
+            path = repo_cfg
     base_dir = path.parent if path.exists() else Path.cwd()
 
     raw: Dict[str, Any] = {}
