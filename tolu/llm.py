@@ -193,12 +193,25 @@ class OllamaBrain:
         t0 = time.perf_counter()
         payload: Dict[str, Any] = {
             "model": model,
-            "messages": [{"role": "user", "content": "hi"}],
+            "messages": [
+                {"role": "system", "content": self.load_system_prompt()},
+                {"role": "user", "content": "hi"},
+            ],
             "stream": False,
             "keep_alive": self._llm_cfg.keep_alive,
-            "options": {"num_predict": 1},
+            "options": {
+                "temperature": self._llm_cfg.temperature,
+                "num_predict": 1,
+            },
         }
-        resp = self._client.post(f"{base}/api/chat", json=payload)
+        if not isinstance(self._client, httpx.Client):
+            resp = self._client.post(f"{base}/api/chat", json=payload)
+        else:
+            resp = self._client.post(
+                f"{base}/api/chat",
+                json=payload,
+                timeout=httpx.Timeout(max(60.0, self._llm_cfg.timeout_sec), connect=3.0),
+            )
         resp.raise_for_status()
         return (time.perf_counter() - t0) * 1000.0
 

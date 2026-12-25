@@ -95,7 +95,7 @@ llm:
   fallback_model: "tinyllama"
   temperature: 0.55
   max_tokens: 80
-  timeout_sec: 20.0
+  timeout_sec: 45.0
   stream: true
   keep_alive: "30m"
   disable_thinking: true

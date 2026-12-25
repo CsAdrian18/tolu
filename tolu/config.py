@@ -158,7 +158,7 @@ class LLMConfig:
     fallback_model: str = "tinyllama"
     temperature: float = 0.55
     max_tokens: int = 80
-    timeout_sec: float = 20.0
+    timeout_sec: float = 45.0
     stream: bool = True
     keep_alive: str = "30m"
     disable_thinking: bool = True
